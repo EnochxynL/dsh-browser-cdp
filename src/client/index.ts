@@ -885,7 +885,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 .dsh-ego-tab.is-live .dsh-ego-tabdot { background:#30d158; box-shadow:0 0 6px #30d15888; }
 .dsh-ego-liveimg {
   width:100%; border-radius:11px; display:block;
-  max-height:50vh; object-fit:contain;
+  height:100%; max-width:100%; max-height:100%; object-fit:contain;
   border:1px solid rgba(255,255,255,.14);
   background:#000; /* letterbox behind landscape jpeg */
   box-shadow: 0 4px 16px rgba(0,0,0,.35);
@@ -3568,10 +3568,12 @@ clearTimeout((panel as any)._dshHideT)
 .dsh-ego-side-tabclose:hover { background: rgba(255,255,255,.2); color: #ff453a; opacity: 1; }
 
 /* ---- main body ---- */
-.dsh-ego-side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+.dsh-ego-side-body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
 .dsh-ego-side-empty { padding: 20px 12px; text-align: center; font-size: 12px; opacity: .5; line-height: 1.7; }
 
-.dsh-ego-side-liveview { display: flex; flex-direction: column; gap: 7px; min-height: 60px; overflow: hidden; }
+/* flex:1 makes this a definite-height flex item so the img height:100% resolves.
+   Keep min-height:60px as the original floor (do NOT add a second min-height:0). */
+.dsh-ego-side-liveview { display: flex; flex-direction: column; flex: 1; gap: 7px; min-height: 60px; overflow: hidden; }
 .dsh-ego-side-livebadge {
   font-size: 10.5px; opacity: .6; letter-spacing: .2px;
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -3607,7 +3609,7 @@ clearTimeout((panel as any)._dshHideT)
 .dsh-ego-side-preset-item:hover { background: rgba(128,128,128,.24); opacity: 1; }
 /* size-sync stage: the live image sits in a positioned box so the edge/
    corner handles can overlay it. */
-.dsh-ego-side-stage { position: relative; display: flex; min-width: 0; }
+.dsh-ego-side-stage { position: relative; display: flex; align-items: center; justify-content: center; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .dsh-ego-side-resize { position: absolute; z-index: 6; background: transparent; }
 .dsh-ego-side-resize-right { top: 0; bottom: 0; right: 0; width: 10px; cursor: col-resize; }
 .dsh-ego-side-resize-bottom { left: 0; right: 0; bottom: 0; height: 10px; cursor: row-resize; }
@@ -3625,7 +3627,7 @@ clearTimeout((panel as any)._dshHideT)
 .dsh-ego-side-resize:hover { background: rgba(217,119,87,.5) !important; }
 .dsh-ego-side-liveimg {
   width: 100%; border-radius: 9px; display: block;
-  max-height: 50vh; object-fit: contain;
+  height: 100%; max-width: 100%; max-height: 100%; object-fit: contain;
   border: 1px solid rgba(128,128,128,.2); background: #000;
   user-select: none; -webkit-user-select: none; touch-action: none;
   will-change: transform; cursor: grab;
