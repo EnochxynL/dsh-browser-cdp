@@ -62,6 +62,44 @@ export interface CliFrame {
   updatedAt: number
 }
 
+/**
+ * Why a tick produced no frame. `watchdog-reset` is emitted by the self-heal
+ * path itself, not by a decision branch.
+ */
+export type CliFrameSkipReason = 'in-flight' | 'busy' | 'no-space' | 'timeout' | 'no-sentinel'
+
+/** Health snapshot the host exposes to `bcdp_doctor` and the watch panel. */
+export interface CliFramePollerStatus {
+  running: boolean
+  /** When the newest frame landed (0 = never). */
+  lastOkAt: number
+  /** When the last tick started (0 = never). */
+  lastAttemptAt: number
+  /** `now - lastOkAt`, or null when no frame ever landed. */
+  ageMs: number | null
+  /** True once the newest frame is older than `staleTicks × intervalMs`. */
+  stale: boolean
+  intervalMs: number
+  /** Ticks that actually attempted a capture (after the skip gates). */
+  attempts: number
+  /** Successful captures (a frame was parsed and stored). */
+  ok: number
+  /** Ticks skipped because a previous capture had not settled. */
+  skippedInFlight: number
+  /** Ticks skipped because a real tool call held the plugin lock. */
+  skippedBusy: number
+  /** Ticks skipped because no panel space could be resolved. */
+  skippedNoSpace: number
+  /** Captures abandoned at `captureTimeoutMs`. */
+  timeouts: number
+  /** Captures that settled but carried no parsable frame sentinel. */
+  noSentinel: number
+  /** How many times the watchdog force-cleared a wedged `inFlight` guard. */
+  watchdogResets: number
+  /** Newest skip/outcome reason, for the doctor line. */
+  lastOutcome: string
+}
+
 export interface CliFramePollerOptions {
   /** Poll cadence in ms. The approved plan fixes 5000; kept injectable for tests. */
   intervalMs: number
@@ -84,6 +122,20 @@ export interface CliFramePollerOptions {
   onFrame?: (frame: CliFrame) => void
   /** Injectable clock for tests; defaults to Date.now. */
   now?: () => number
+  /**
+   * Hard ceiling on ONE capture. A capture that never settles used to pin the
+   * `inFlight` guard forever: every later tick early-returned, the panel kept
+   * rendering one ancient frame and `isRunning()` still reported true — an
+   * invisible permanent stall (measured live: 66 minutes, `frames=0`).
+   * Defaults to `intervalMs × 3`, so a cold Chromium start still fits.
+   */
+  captureTimeoutMs?: number
+  /**
+   * How many intervals without a successful frame count as "wedged". The
+   * watchdog force-clears the guard and lets the next tick re-capture.
+   * Default 4 (i.e. 12s at the 3s cadence).
+   */
+  staleTicks?: number
 }
 
 /**
@@ -183,14 +235,54 @@ export class CliFramePoller {
   private seq = 0
   /** Guard against overlapping ticks (a capture slower than the interval). */
   private inFlight = false
+  /** Wall clock of the newest successful frame (0 = never). */
+  private lastOkAt = 0
+  private lastAttemptAt = 0
+  private attempts = 0
+  private ok = 0
+  private skippedInFlight = 0
+  private skippedBusy = 0
+  private skippedNoSpace = 0
+  private timeouts = 0
+  private noSentinel = 0
+  private watchdogResets = 0
+  private lastOutcome = 'idle'
 
   constructor(opts: CliFramePollerOptions) {
     this.opts = opts
   }
 
-  /** Start polling. Idempotent: a second call while running is a no-op. */
+  private now(): number {
+    return (this.opts.now ?? Date.now)()
+  }
+
+  private get captureTimeoutMs(): number {
+    const configured = this.opts.captureTimeoutMs
+    if (typeof configured === 'number' && configured > 0) return configured
+    return Math.max(1000, this.opts.intervalMs * 3)
+  }
+
+  /** An interval age beyond this means the frame pipeline is wedged. */
+  private get staleAfterMs(): number {
+    const ticks = this.opts.staleTicks
+    const n = typeof ticks === 'number' && ticks > 0 ? ticks : 4
+    return this.opts.intervalMs * n
+  }
+
+  /** True when the newest frame is old enough that the panel must say so. */
+  isStale(): boolean {
+    if (this.lastOkAt === 0) return this.lastAttemptAt > 0 && this.now() - this.lastAttemptAt > this.staleAfterMs
+    return this.now() - this.lastOkAt > this.staleAfterMs
+  }
+
+  /** Start polling. Idempotent UNLESS the pipeline is wedged: then it restarts. */
   start(): void {
-    if (this.timer !== null) return
+    if (this.timer !== null) {
+      // A wedged pipeline keeps `timer` alive, so a plain no-op here would make
+      // the stall unrecoverable through config toggles or a manual restart.
+      if (!this.isWedged()) return
+      this.forceReset('start-after-stall')
+    }
     this.timer = setInterval(() => {
       void this.tick()
     }, this.opts.intervalMs)
@@ -200,6 +292,25 @@ export class CliFramePoller {
     void this.tick()
   }
 
+  /**
+   * True when the guard is stuck: a capture is in flight yet nothing has landed
+   * for longer than a whole capture ceiling. This is the signature of a capture
+   * promise that will never settle.
+   */
+  private isWedged(): boolean {
+    if (!this.inFlight) return false
+    const since = this.lastAttemptAt
+    if (since === 0) return true
+    return this.now() - since > this.captureTimeoutMs + this.opts.intervalMs
+  }
+
+  /** Clear the wedge without touching the timer; the next tick retries. */
+  private forceReset(reason: string): void {
+    this.inFlight = false
+    this.watchdogResets += 1
+    this.lastOutcome = `watchdog:${reason}`
+  }
+
   /** Stop polling and drop the cached frame (the panel reverts to its placeholder). */
   stop(): void {
     if (this.timer !== null) {
@@ -207,6 +318,11 @@ export class CliFramePoller {
       this.timer = null
     }
     this.latest = null
+    // A stopped poller must never come back with a stale guard: the old code
+    // left `inFlight` set, so `start()` right after a wedged `stop()` no-oped.
+    this.inFlight = false
+    this.lastOkAt = 0
+    this.lastOutcome = 'stopped'
   }
 
   isRunning(): boolean {
@@ -218,19 +334,99 @@ export class CliFramePoller {
     return this.latest
   }
 
+  /** Health snapshot for `bcdp_doctor` and the panel's stale banner. */
+  getStatus(): CliFramePollerStatus {
+    const now = this.now()
+    return {
+      running: this.isRunning(),
+      lastOkAt: this.lastOkAt,
+      lastAttemptAt: this.lastAttemptAt,
+      ageMs: this.lastOkAt === 0 ? null : Math.max(0, now - this.lastOkAt),
+      stale: this.isStale(),
+      intervalMs: this.opts.intervalMs,
+      attempts: this.attempts,
+      ok: this.ok,
+      skippedInFlight: this.skippedInFlight,
+      skippedBusy: this.skippedBusy,
+      skippedNoSpace: this.skippedNoSpace,
+      timeouts: this.timeouts,
+      noSentinel: this.noSentinel,
+      watchdogResets: this.watchdogResets,
+      lastOutcome: this.lastOutcome,
+    }
+  }
+
+  /** One tick's capture, abandoned after `captureTimeoutMs`. */
+  private withTimeout(capture: () => Promise<string>): Promise<string> {
+    const budget = this.captureTimeoutMs
+    return new Promise<string>((resolve) => {
+      let done = false
+      const timer = setTimeout(() => {
+        if (done) return
+        done = true
+        this.timeouts += 1
+        this.lastOutcome = 'timeout'
+        resolve('')
+      }, budget)
+      timer.unref?.()
+      void Promise.resolve()
+        .then(capture)
+        .then(
+          (value) => {
+            if (done) return
+            done = true
+            clearTimeout(timer)
+            resolve(value)
+          },
+          () => {
+            if (done) return
+            done = true
+            clearTimeout(timer)
+            resolve('')
+          },
+        )
+    })
+  }
+
   private async tick(): Promise<void> {
-    if (this.inFlight) return
-    if (this.opts.isBusy && this.opts.isBusy()) return
+    // Self-heal BEFORE the gates below: both `in-flight` and `busy` early
+    // returns are silent by nature, so a wedged guard would otherwise hide here
+    // forever.
+    if (this.isWedged()) this.forceReset('wedged-guard')
+    this.lastAttemptAt = this.now()
+    if (this.inFlight) {
+      this.skippedInFlight += 1
+      this.lastOutcome = 'in-flight'
+      return
+    }
+    if (this.opts.isBusy && this.opts.isBusy()) {
+      this.skippedBusy += 1
+      this.lastOutcome = 'busy'
+      return
+    }
     this.inFlight = true
+    this.attempts += 1
     try {
-      const stdout = await this.opts.capture()
-      const frame = parseFrameSentinel(stdout, ++this.seq, (this.opts.now ?? Date.now)())
+      const stdout = await this.withTimeout(this.opts.capture)
+      if (stdout === '') {
+        // Either a timeout (already counted) or an empty capture: keep the
+        // previous frame on purpose (silent degrade) and retry next interval.
+        if (this.lastOutcome !== 'timeout') this.lastOutcome = 'no-space'
+        return
+      }
+      const frame = parseFrameSentinel(stdout, ++this.seq, this.now())
       // A failed capture keeps the previous frame on purpose (silent degrade).
       if (frame !== null) {
         this.latest = frame
+        this.lastOkAt = this.now()
+        this.ok += 1
+        this.lastOutcome = 'ok'
         if (this.opts.onFrame) {
           try { this.opts.onFrame(frame) } catch { /* a push failure must not break the poll */ }
         }
+      } else {
+        this.noSentinel += 1
+        this.lastOutcome = 'no-sentinel'
       }
     } catch {
       /* never throw out of a timer tick */

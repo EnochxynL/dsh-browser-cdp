@@ -256,3 +256,155 @@ describe("CliFramePoller", () => {
     poller.stop()
   })
 })
+
+/**
+ * Regression suite for the silent permanent stall (measured live: 66 minutes of
+ * `frames=0` while `isRunning()` reported true, the panel still drawing a frame
+ * whose tab had already been destroyed).
+ *
+ * Before the self-heal, a capture promise that never settled pinned `inFlight`
+ * forever: every later tick early-returned, nothing was counted, and neither a
+ * `stop()/start()` nor a config toggle could revive it.
+ */
+describe("CliFramePoller self-heal", () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it("recovers when a capture never settles (watchdog clears the guard)", async () => {
+    let calls = 0
+    const poller = new CliFramePoller({
+      intervalMs: 1000,
+      captureTimeoutMs: 3000,
+      staleTicks: 2,
+      capture: () => {
+        calls += 1
+        // The FIRST capture hangs forever — the exact production shape.
+        if (calls === 1) return new Promise<string>(() => {})
+        return Promise.resolve(frameLine(`https://recovered${calls}/`))
+      },
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(1)
+    expect(poller.getFrame()).toBeNull()
+    // The capture ceiling abandons the hung capture, so the guard is released
+    // and the next interval captures again.
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(calls).toBeGreaterThan(1)
+    expect(poller.getFrame()).not.toBeNull()
+    expect(poller.getFrame()!.url).toContain("https://recovered")
+    expect(poller.getStatus().timeouts).toBeGreaterThan(0)
+    poller.stop()
+  })
+
+  it("stop() releases the in-flight guard so start() can revive a wedged poller", async () => {
+    let calls = 0
+    const poller = new CliFramePoller({
+      intervalMs: 1000,
+      captureTimeoutMs: 60000,
+      capture: () => {
+        calls += 1
+        if (calls === 1) return new Promise<string>(() => {}) // hang
+        return Promise.resolve(frameLine("https://alive/"))
+      },
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0) // tick 1 wedged
+    expect(poller.getStatus().skippedInFlight).toBeGreaterThanOrEqual(0)
+    poller.stop()
+    // Old behaviour: inFlight stayed true here, so the next start() skipped all
+    // ticks and the poller stayed dead until a plugin reload.
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(poller.getFrame()!.url).toBe("https://alive/")
+    poller.stop()
+  })
+
+  it("start() force-restarts a poller whose guard is wedged", async () => {
+    let calls = 0
+    const poller = new CliFramePoller({
+      intervalMs: 1000,
+      captureTimeoutMs: 2000,
+      capture: () => {
+        calls += 1
+        if (calls === 1) return new Promise<string>(() => {})
+        return Promise.resolve(frameLine(`https://restart${calls}/`))
+      },
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0) // wedged capture, timer still alive
+    // Jump the wall clock WITHOUT running timers: this is the state a suspended
+    // or stalled host wakes up in, where the capture ceiling never got to fire.
+    vi.setSystemTime(Date.now() + 60_000)
+    const before = poller.getStatus().watchdogResets
+    poller.start() // must NOT be a plain no-op now
+    await vi.advanceTimersByTimeAsync(0)
+    expect(poller.getStatus().watchdogResets).toBeGreaterThan(before)
+    expect(poller.getFrame()).not.toBeNull()
+    poller.stop()
+  })
+
+  it("keeps the last good frame through timeouts (never blanks the panel)", async () => {
+    let calls = 0
+    const poller = new CliFramePoller({
+      intervalMs: 1000,
+      captureTimeoutMs: 500,
+      capture: () => {
+        calls += 1
+        if (calls === 1) return Promise.resolve(frameLine("https://good/"))
+        return new Promise<string>(() => {}) // every later capture hangs
+      },
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(poller.getFrame()!.url).toBe("https://good/")
+    await vi.advanceTimersByTimeAsync(10000)
+    // Silent degrade is intentional: the last frame stays, now labelled stale.
+    expect(poller.getFrame()!.url).toBe("https://good/")
+    expect(poller.getStatus().stale).toBe(true)
+    poller.stop()
+  })
+
+  it("counts every gate so a stall is never silent again", async () => {
+    let busy = true
+    const poller = new CliFramePoller({
+      intervalMs: 1000,
+      isBusy: () => busy,
+      capture: async () => frameLine("https://x/"),
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    const s = poller.getStatus()
+    expect(s.skippedBusy).toBeGreaterThanOrEqual(2)
+    expect(s.lastOutcome).toBe("busy")
+    expect(s.attempts).toBe(0)
+    // And once the lock clears it captures without a restart.
+    busy = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(poller.getFrame()).not.toBeNull()
+    expect(poller.getStatus().ok).toBe(1)
+    poller.stop()
+  })
+
+  it("reports stale=false right after a good frame and stale=true after the budget", async () => {
+    let calls = 0
+    const poller = new CliFramePoller({
+      intervalMs: 1000,
+      staleTicks: 2,
+      capture: () => {
+        calls += 1
+        // Only the immediate tick succeeds; later ones return an empty capture.
+        return Promise.resolve(calls === 1 ? frameLine("https://once/") : "")
+      },
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(poller.getStatus().stale).toBe(false)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(poller.getStatus().stale).toBe(true)
+    expect(poller.getStatus().noSentinel).toBe(0) // empty capture is not a parse failure
+    expect(poller.getStatus().skippedNoSpace).toBeGreaterThanOrEqual(0)
+    poller.stop()
+  })
+})

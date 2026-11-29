@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.16.0-rc.2 (2026-11-29)
+
+**观察窗帧管道静默停摆：自愈 + 陈旧帧诚实标识（实测停摆 66 分钟）。**
+
+起因：右侧「CDP 浏览器」观察窗长期显示一张旧画面（停在已销毁的 tab 上，与 agent 实际页面不一致），而 `bcdp_doctor` 同时报告 `isRunning()` 为真、`frames=0`、`last frame 3972414ms ago`（66 分钟）。即"在跑但一帧不出"，且用户无从判断画面是旧的。
+
+- **根因（三个缺陷叠加）**
+  - `CliFramePoller.tick()` 只有 `inFlight` 布尔守卫、**capture 无超时**：一次永不 settle 的 capture 会把守卫永久钉住，此后每次 tick 静默早退，`isRunning()` 仍 true。
+  - 早退分支**不记任何计数/原因**，所以 doctor 里只能看到结果（无帧），看不到原因。
+  - `stop()` 不复位 `inFlight`，`start()` 在 `timer !== null` 时直接 no-op ⇒ 改配置或手动重启都救不活，只能重载插件。
+- **fix(自愈)**：新增 `captureTimeoutMs`（默认 `intervalMs × 3`，即 9s）——capture 走 `Promise.race`，超时按失败处理并照常复位守卫；新增 `isWedged()` + `forceReset()` 看门狗，tick 开头先自检，`start()` 对已楔死实例强制重启；`stop()` 复位 `inFlight`/`lastOkAt`。
+- **fix(不黑屏)**：保留既有静默降级（抓帧失败保留上一帧），**不清画面**——只补标识。
+- **feat(陈旧标识)**：host 侧帧事件新增 `staleAfterMs`（= 2×interval，服务端驱动阈值）；面板主视图新增陈旧角标（`dsh-ego-stalepill`），超阈值显示「画面未更新 · 已停更 N 分钟」+「重连」按钮（重建 EventSource，同时触发看门狗复位）。**恢复出帧后角标自动消失**。
+- **feat(可观测)**：`bcdp_doctor` 新增 `poller health:` 行 —— `attempts/ok`、`skip{in-flight,busy,no-space}`、`timeout`、`no-sentinel`、`watchdog`、`last=<reason>`，并标 `STALE`/`fresh`。至此"在跑但不出帧"能被一句话读出原因。
+- **i18n**：新增 4 个词条（`staleTitle`/`staleAgo`/`staleReconnect`/`staleSent`），走 `locales.ts` 字典，未抬高 locale 守卫的硬编码基线。
+- 测试：新增 `CliFramePoller self-heal` 6 条（永不 settle 自愈 / stop→start 复活 / start 强制重启 / 超时保留旧帧且标 stale / 每个门都计数 / stale 阈值边界）。**破坏自证**：把 `cli-frame-poller.ts` 回退到旧实现后这 6 条全红、原有 20 条仍绿。全量 `vitest run` **1473 passed / 13 skipped**，`typecheck`（host+client）通过。
+- **fix(锁预算)**：`withEgoLock` 增加泄漏预算（`egoLockBudgetMs`，默认 120s，`setEgoLockBudgetMs()` 可调）。`fn()` 永不结算时 `finally` 也不执行 ⇒ 此前 `egoLockBusy()` 会永久为真，把轮询器的 `busy` 门永久关死（另一条与 `inFlight` 楔死等价、同样静默的停摆路径）。现在超预算强制归零并 `noteStatsError('ego lock held beyond …ms; force-released')`；旧 body 迟到的 `finally` 用 epoch 识别，不再误减新持有者的深度。
+- **实测定谳（生产埋点）**：同宿主安静窗口内 `skip{busy}` 14→14 不增（busy 只在真实工具调用期间上升 ⇒ 锁泄漏未复现），同期 `in-flight` 6→12、`timeout` 3→5 ⇒ 主导现象是 E5① 那类守卫楔死；两条路径各修一条防线（spec R1）。
+- 追加测试：`tests/ego-lock-budget.test.ts` 3 条（正常调用不误释放 / throw 不泄漏 / 永不结算超预算强制释放），破门自证：把预算分支短路后该用例红、恢复后绿。全量 **1476 passed / 13 skipped**。
+
 ## 1.15.6 (2026-11-27)
 
 **`cdpMode=local` 在 Linux root / 无显示器环境下不再「冷启动必败」（issue #22，三个里程碑合并发布）。**

@@ -26,6 +26,13 @@ export const SPACE_META_EN: Record<string, string> = {
   readyLoading: 'loading',
   captchaTabBadge: '\u26a0',
   pagesCount: '{n} pages',
+  // Stale-frame honesty label: the panel keeps showing the last captured frame
+  // when the capture pipeline stalls (silent degrade by design), so it must say
+  // how old that picture is instead of implying it is live.
+  staleTitle: 'Frame not updating',
+  staleAgo: 'last update {n}m ago',
+  staleReconnect: 'Reconnect',
+  staleSent: 'reconnecting…',
 }
 
 /** 中文词条。 */
@@ -43,4 +50,8 @@ export const SPACE_META_ZH: Record<string, string> = {
   readyLoading: '加载中',
   captchaTabBadge: '\u26a0',
   pagesCount: '{n} 页',
+  staleTitle: '画面未更新',
+  staleAgo: '已停更 {n} 分钟',
+  staleReconnect: '重连',
+  staleSent: '重连中…',
 }

@@ -853,6 +853,13 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
   overflow:hidden; /* clips the zoomed image so it doesn't bleed outside */ }
 .dsh-ego-livebadge { font-size:11px; color:#86868b; letter-spacing:.3px;
   display:flex; align-items:center; gap:6px; }
+/* Stale-frame honesty pill: shown only while the capture pipeline is stalled,
+   so a frozen picture never reads as live. Amber, not red — the session is
+   still usable, the observation feed is just behind. */
+.dsh-ego-stalepill { display:flex; align-items:center; gap:8px; font-size:11px;
+  color:#f5c451; background:rgba(217,119,6,.14); border:1px solid rgba(217,119,6,.42);
+  border-radius:7px; padding:3px 8px; letter-spacing:.2px; }
+.dsh-ego-stalepill .dsh-ego-stalelabel { white-space:nowrap; }
 .dsh-ego-state-dot { display:inline-block; width:8px; height:8px; border-radius:50%;
   background:#30d158; box-shadow:0 0 6px #30d15888; flex-shrink:0;
   animation: dsh-ego-breathe 2.4s ease-in-out infinite; }
@@ -2043,6 +2050,9 @@ h('button', { type: 'button', disabled: !writable || isFull(links) || hasCliLink
 				const frameCache = new Map()
 				let liveImg: any = null
 				let liveImgTargetId: any = null
+				// 1s ticker that decides whether the live view must be labelled
+				// stale (no SSE event fires for the ABSENCE of frames).
+				let staleTicker: any = null
 				// T5.17 — the floating window's pick control. Lives at closure
 				// scope so it survives renderLiveMain re-renders; its status is
 				// echoed on the URL line, the same surface hints use.
@@ -2655,6 +2665,37 @@ h('button', { type: 'button', disabled: !writable || isFull(links) || hasCliLink
 					if (cached) img.src = cached
 				}
 
+				// ── stale-frame honesty ────────────────────────────────────────
+				// `liveStaleLastTs` is the ts of the newest frame the panel has
+				// seen; `liveStaleAfterMs` is the host-declared budget (0 = the
+				// host has not said, so fall back to 2× the 3s CLI cadence). The
+				// pill is recomputed on a 1s timer because the whole point is to
+				// notice the ABSENCE of frames — no event fires for silence.
+				let liveStaleEl: any = null
+				let liveStaleLabelEl: any = null
+				let liveStaleLastTs = 0
+				let liveStaleAfterMs = 0
+				const staleBudget = () => (liveStaleAfterMs > 0 ? liveStaleAfterMs : 6000)
+				const updateStalePill = () => {
+					if (!liveStaleEl || !liveStaleEl.isConnected) return
+					const last = liveStaleLastTs
+					const age = last > 0 ? Date.now() - last : 0
+					const stale = last > 0 && age > staleBudget()
+					if (!stale) {
+						liveStaleEl.style.display = 'none'
+						liveStaleEl.classList.remove('is-stale')
+						return
+					}
+					liveStaleEl.style.display = ''
+					liveStaleEl.classList.add('is-stale')
+					const mins = Math.max(1, Math.round(age / 60000))
+					if (liveStaleLabelEl) {
+						liveStaleLabelEl.textContent = `${wt('staleTitle')} · ${wt('staleAgo', { n: mins })}`
+					}
+				}
+				if (staleTicker !== null) window.clearInterval(staleTicker)
+				staleTicker = window.setInterval(updateStalePill, 1000)
+
 				const renderLiveMain = (current: any, isPinned: any) => {
 					body.innerHTML = ''
 					const view = document.createElement('div')
@@ -2665,6 +2706,32 @@ h('button', { type: 'button', disabled: !writable || isFull(links) || hasCliLink
 						? `<span class="dsh-ego-state-dot pin"></span> ${wt('pinned')}`
 						: `<span class="dsh-ego-state-dot${fab.classList.contains('dsh-ego-busy') ? ' busy' : ''}"></span> ${wt('realtime')}`
 					view.appendChild(badge)
+					// Stale-frame honesty label. The capture pipeline degrades
+					// silently by design (the last frame is kept instead of blanking
+					// the panel), so without this the panel rendered a 66-minute-old
+					// picture as if it were live — from a tab that no longer existed.
+					const staleEl = document.createElement('div')
+					staleEl.className = 'dsh-ego-stalepill'
+					staleEl.style.display = 'none'
+					const staleLabel = document.createElement('span')
+					staleLabel.className = 'dsh-ego-stalelabel'
+					staleEl.appendChild(staleLabel)
+					const staleBtn = document.createElement('button')
+					staleBtn.type = 'button'
+					staleBtn.className = 'dsh-ego-back'
+					staleBtn.textContent = wt('staleReconnect')
+					staleBtn.addEventListener('click', () => {
+						staleBtn.textContent = wt('staleSent')
+						// A fresh EventSource re-subscribes to the host frame route and
+						// the poller's watchdog resets its guard on the same nudge, so
+						// one click revives a stalled pipeline.
+						try { openStream() } catch {}
+					})
+					staleEl.appendChild(staleBtn)
+					view.appendChild(staleEl)
+					liveStaleEl = staleEl
+					liveStaleLabelEl = staleLabel
+					updateStalePill()
 					const t = document.createElement('div')
 					t.className = 'dsh-ego-livetitle'
 					t.textContent = current.title || (current.url || wt('newTab'))
@@ -2993,6 +3060,13 @@ h('button', { type: 'button', disabled: !writable || isFull(links) || hasCliLink
 								pageMeta.set(m.targetId, { ...cur, vw: m.vw, vh: m.vh })
 							}
 							applyFrame(m.targetId, `data:image/${m.fmt === 'png' ? 'png' : 'jpeg'};base64,${m.data}`, m.vw, m.vh)
+							// Fresh frame ⇒ clear the stale label immediately
+							// instead of waiting up to 1s for the ticker.
+							if (Number.isFinite(m.ts)) {
+								liveStaleLastTs = m.ts
+								if (Number.isFinite(m.staleAfterMs) && m.staleAfterMs > 0) liveStaleAfterMs = m.staleAfterMs
+								updateStalePill()
+							}
 						} catch {}
 					})
 				// The worker also sends the live list on open (and on tab

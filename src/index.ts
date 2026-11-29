@@ -495,8 +495,43 @@ const backendQueue = createRunQueue({
  * body settles, so a queued-but-not-yet-run call does not falsely read busy.
  */
 let egoLockDepth = 0
+/** When the body now inside the lane took it (epoch ms; 0 = lane idle). */
+let egoLockAcquiredAt = 0
+/**
+ * Bumped on every forced release. A body that outlives its budget may return
+ * (or never) LONG after the lane was handed to someone else; the epoch lets its
+ * `finally` decrement nothing instead of corrupting the new holder's depth.
+ */
+let egoLockEpoch = 0
+/**
+ * How long a body may hold the lane before it is declared leaked. A normal tool
+ * call finishes in well under a second, and the slowest legitimate one (a cold
+ * browser start) is ~20 s. 120 s therefore means only a body that never settles
+ * is affected — and such a body must not blind the frame poller's `busy` gate
+ * forever (that is the second, equally silent stall path behind the frozen panel).
+ */
+let egoLockBudgetMs = 120_000
+
+/** Override the leak budget (tests; a host that knows its slowest call). */
+export function setEgoLockBudgetMs(ms: number): void {
+  egoLockBudgetMs = Number.isFinite(ms) && ms > 0 ? ms : 120_000
+}
+
+/** True when the lane is held AND has not outlived its budget. */
 export function egoLockBusy(): boolean {
-  return egoLockDepth > 0
+  if (egoLockDepth <= 0) return false
+  if (egoLockAcquiredAt > 0 && Date.now() - egoLockAcquiredAt > egoLockBudgetMs) {
+    // `fn()` never settles ⇒ its `finally` never runs ⇒ the depth would stay
+    // above zero for the rest of the process and starve every `busy` reader.
+    // Release the flag (observation only: the stale body keeps its own promise)
+    // and record why, so the panel's health line names the leak.
+    egoLockDepth = 0
+    egoLockAcquiredAt = 0
+    egoLockEpoch += 1
+    noteStatsError(`ego lock held beyond ${egoLockBudgetMs}ms; force-released`)
+    return false
+  }
+  return true
 }
 
 /**
@@ -520,15 +555,22 @@ export function localBrowserPowerState(): LocalBrowserPower {
 export function setLocalBrowserPower(next: LocalBrowserPower): void {
   localBrowserPower = next
 }
-function withEgoLock<T>(fn: () => Promise<T> | T): Promise<T> {
+export function withEgoLock<T>(fn: () => Promise<T> | T): Promise<T> {
   return backendQueue.run({
     key: BACKEND_LANE,
     run: async () => {
       egoLockDepth += 1
+      egoLockAcquiredAt = Date.now()
+      const epoch = egoLockEpoch
       try {
         return await fn()
       } finally {
-        egoLockDepth -= 1
+        // A forced release already zeroed the depth and moved the epoch on: this
+        // body no longer owns the lane, so it must not decrement it.
+        if (epoch === egoLockEpoch) {
+          egoLockDepth = Math.max(0, egoLockDepth - 1)
+          if (egoLockDepth === 0) egoLockAcquiredAt = 0
+        }
       }
     },
   })
@@ -3065,8 +3107,9 @@ bridge.onChange(() => tiers.reapply())
   // subprocess + attach state) and is started/stopped by the same refresh pass
   // that publishes the endpoint. Started ONLY when an ego-cli link owns routing,
   // no CDP ws resolved, the CLI is ready, and the operator kept the fallback on.
+  const CLI_FRAME_INTERVAL_MS = 3000
   const cliPoller = new CliFramePoller({
-    intervalMs: 3000,
+    intervalMs: CLI_FRAME_INTERVAL_MS,
     capture: () => spawnCliFrameCapture(ctx.subprocess, cfg, cfg.spaceTracker.lastActiveSpace()),
     isBusy: egoLockBusy,
     onFrame: (frame) => broadcastCliFrames(
@@ -3076,6 +3119,9 @@ bridge.onChange(() => tiers.reapply())
         ? frame.tabs.map((t) => ({ targetId: t.targetId, url: t.url, title: t.title, active: t.active, lastActive: frame.updatedAt }))
         : undefined,
       frame.updatedAt,
+      // Server-driven staleness budget so the panel labels an old frame instead
+      // of rendering it as if it were live.
+      CLI_FRAME_INTERVAL_MS * 2,
     ),
   })
   ctx.effect?.(() => () => cliPoller.stop())
@@ -5824,6 +5870,20 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
               ? 'none (cliFramePollEnabled off)'
               : 'none'
         lines.push(`frame source: ${frameSource}`)
+        // Poller health. Without this the stall was invisible: `running` stayed
+        // true while no frame ever landed, and nothing said which gate ate the
+        // tick. `stale` is the panel's honest-signal switch.
+        {
+          const h = cliPoll.health
+          if (h !== null) {
+            lines.push(
+              `poller health: ${h.stale ? 'STALE' : 'fresh'}  attempts=${h.attempts} ok=${h.ok}` +
+              `  skip{in-flight=${h.skippedInFlight} busy=${h.skippedBusy} no-space=${h.skippedNoSpace}}` +
+              `  timeout=${h.timeouts} no-sentinel=${h.noSentinel} watchdog=${h.watchdogResets}` +
+              `  last=${h.lastOutcome}`,
+            )
+          }
+        }
         // Capture-level diagnostic for the degraded poller: when frame source is
         // cli-poll but seq stays 0, this line says WHY (exit code / whether a
         // sentinel was printed / stderr tail).

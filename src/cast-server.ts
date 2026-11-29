@@ -27,7 +27,7 @@ import { BCDP_CDP_ENGINE } from './cdp/capabilities.ts'
 import { snapshotStats } from './runtime/stats.ts'
 import { defaultFocusStore, type TargetFocus } from './runtime/focus.ts'
 import { CLIENT_BUILD } from './client/build.ts'
-import type { CliFramePoller } from './cast/cli-frame-poller.ts'
+import type { CliFramePoller, CliFramePollerStatus } from './cast/cli-frame-poller.ts'
 import type { PanelActionRunner } from './cast/panel-actions.ts'
 
 const WORKER_BIN = fileURLToPath(new URL('../bin/cdp-cast-worker.mjs', import.meta.url))
@@ -64,13 +64,14 @@ let castLogger: { info?: (message: string) => void; warn?: (message: string) => 
  */
 let activeCliPoller: CliFramePoller | null = null
 /** Frame-source status for bcdp_doctor: running + the newest frame's age. */
-export function getCliPollStatus(): { running: boolean; lastFrameAgeMs: number | null; frameSeq: number } {
-  if (!activeCliPoller || !activeCliPoller.isRunning()) return { running: false, lastFrameAgeMs: null, frameSeq: 0 }
+export function getCliPollStatus(): { running: boolean; lastFrameAgeMs: number | null; frameSeq: number; health: CliFramePollerStatus | null } {
+  if (!activeCliPoller || !activeCliPoller.isRunning()) return { running: false, lastFrameAgeMs: null, frameSeq: 0, health: activeCliPoller ? activeCliPoller.getStatus() : null }
   const f = activeCliPoller.getFrame()
   return {
     running: true,
     lastFrameAgeMs: f ? Math.max(0, Date.now() - f.updatedAt) : null,
     frameSeq: f ? f.seq : 0,
+    health: activeCliPoller.getStatus(),
   }
 }
 
@@ -358,7 +359,7 @@ export interface CliFrameImage {
  * right one when the user switches — the active tab's image is the one the
  * panel outlines.
  */
-export function broadcastCliFrames(images: CliFrameImage[], spaces?: CliSpaceRow[], at?: number): void {
+export function broadcastCliFrames(images: CliFrameImage[], spaces?: CliSpaceRow[], at?: number, staleAfterMs?: number): void {
   if (images.length === 0) return
   const stamp = at ?? Date.now()
   // Remember the cycle so the hold/heartbeat timer can re-emit it during the gap
@@ -366,6 +367,7 @@ export function broadcastCliFrames(images: CliFrameImage[], spaces?: CliSpaceRow
   lastCliFrames = images
   lastCliFrameAt = stamp
   lastCliFrameRealAt = stamp
+  if (typeof staleAfterMs === 'number' && staleAfterMs > 0) cliFrameStaleAfterMs = staleAfterMs
   // A caller that KNOWS the real tab inventory hands it in, so the panel's tab
   // strip is driven by the same cadence as the picture. No override = synthetic
   // single row (ego-cli / Tabbit callers always provide one now).
@@ -374,6 +376,11 @@ export function broadcastCliFrames(images: CliFrameImage[], spaces?: CliSpaceRow
 }
 /** Tab inventory supplied by the newest frame broadcast (null = synthetic row). */
 let lastCliSpaces: CliSpaceRow[] | null = null
+/**
+ * How old a frame may be before the panel must label it stale (server-driven so
+ * the client does not hard-code the poll cadence). 0 = let the client decide.
+ */
+let cliFrameStaleAfterMs = 0
 /**
  * Push a SPACES-ONLY update to the panel.
  *
@@ -506,7 +513,7 @@ function writeCliImages(images: CliFrameImage[], at: number, includeSpaces = tru
     // Bind each image to the tab it came from, falling back to the active row so
     // a legacy caller without targetId still lands somewhere renderable.
     const targetId = image.targetId || activeRow?.targetId || CLI_FRAME_TARGET_ID
-    events.push(`event: frame\ndata: ${JSON.stringify({ targetId, data: image.png.toString('base64'), fmt: image.fmt ?? 'png', ts: at })}\n\n`)
+    events.push(`event: frame\ndata: ${JSON.stringify({ targetId, data: image.png.toString('base64'), fmt: image.fmt ?? 'png', ts: at, staleAfterMs: cliFrameStaleAfterMs })}\n\n`)
   }
   for (const res of sseClients) {
     try {
