@@ -1,17 +1,18 @@
 /**
- * star-row 副本行为契约（S 档，v2 页脚版式）。
+ * star-row 副本行为契约（S 档，v3 两行页脚版式）。
  *
  * 副本本身由 `_tools/star-row/sync.mjs` 生成（漂移由 `sync.mjs --check` 把门），
- * 这里锁的是**行为**：一行页脚 = 版本 · 短问句 · ⭐ star · 💬 issue；
- * 点过任一链接即收敛为中性一行；链接永留；语言随 documentElement.lang 前缀切换。
- *
- * v2 与旧版的区别（2026-11-26 kit 真源改版）：不再有 ★ 胶囊按钮与 × 关闭钮，
- * 两个动作都是纯文字链接；点链接**不** preventDefault（照常跳转）后才收敛。
+ * 这里锁的是**行为**：
+ *  - 行1 = 版本 · 问句 · ⭐ star · [我已支持]（按钮与 star 同行）；
+ *  - 行2 = 💬 issue（issue 与 star 分离，独占一行）；
+ *  - ⭐ / 💬 只跳转不收敛；只有按「我已支持」才写 dsh.star.<ns>.v3.supported=1；
+ *  - 收敛态 = 仓库地址 + 💬 issue；两个旧键 v2.dismissed / .dismissed 加载即清、不迁值；
+ *  - 10 语随 documentElement.lang 前缀切换。
  */
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mountStarRow } from '../src/client/star-row-copy.ts'
 
-/** 事件桩：副本在链接上挂 click，真 DOM 恒有 addEventListener，桩也要给。 */
+/** 事件桩：副本在链接与按钮上挂 click，真 DOM 恒有 addEventListener，桩也要给。 */
 interface StubEvent { prevented: boolean; stopped: boolean; preventDefault(): void; stopPropagation(): void }
 
 /** 极简 DOM 桩：只实现副本用到的那几个接口，避免引 jsdom 依赖。 */
@@ -76,8 +77,9 @@ function flatten(node: StubEl, out: (string | Record<string, string>)[] = []) {
 
 const REPO = 'https://github.com/drscrewdriver/dsh-browser-cdp'
 const ISSUES = REPO + '/issues/new'
+const SUPPORT_KEY = 'dsh.star.browser-cdp.v3.supported'
 
-/** 按类名在子树里找一个元素（v2 的动作是链接，不是按钮）。 */
+/** 按类名在子树里找一个元素。 */
 function byClass(row: StubEl, cls: string): StubEl | undefined {
   if (row.className === cls) return row
   for (const child of row.children) {
@@ -87,9 +89,9 @@ function byClass(row: StubEl, cls: string): StubEl | undefined {
   return undefined
 }
 
-/** 按文本找元素（⭐ / 💬 两个动作链接靠文案区分）。 */
+/** 按文本找元素（按钮 / ⭐ / 💬 靠文案区分）。 */
 function byText(row: StubEl, needle: string): StubEl | undefined {
-  if (row.textContent.includes(needle)) return row
+  if (row.textContent.includes(needle) && row.children.length === 0) return row
   for (const child of row.children) {
     const hit = byText(child, needle)
     if (hit !== undefined) return hit
@@ -108,89 +110,124 @@ beforeEach(() => {
   }
 })
 
-describe('star-row 副本（S 档 v2 页脚）', () => {
-  it('渲染一行页脚：版本 · 问句 · ⭐star · 💬issue，两个动作都是新标签页链接', () => {
+describe('star-row 副本（S 档 v3 两行页脚）', () => {
+  it('渲染两行页脚：行1 版本·问句·⭐star·[我已支持]，行2 💬issue', () => {
     fakeDocument('zh-CN')
     const row = mountStarRow() as unknown as StubEl
     expect(row.className).toBe('dsh-star-foot')
-    const flat = flatten(row)
-    const text = JSON.stringify(flat)
-    expect(text).toContain('觉得好用？')
-    expect(text).toContain('去 GitHub 点个 Star')
-    expect(text).toContain('反馈建议 / 提 issue')
+    const lines = row.children.filter((c) => c.className === 'dsh-star-foot-line')
+    expect(lines.length).toBe(2)
+    const line1 = JSON.stringify(flatten(lines[0]!))
+    const line2 = JSON.stringify(flatten(lines[1]!))
+    expect(line1).toContain('觉得好用？')
+    expect(line1).toContain('去 GitHub 点个 Star')
+    expect(line1).toContain('我已支持')
+    expect(line2).toContain('反馈建议 / 提 issue')
+    // 按钮在第一行（与 star 同行），issue 在第二行且第一行没有 issue
+    expect(line1).not.toContain('反馈建议')
+    expect(line2).not.toContain('我已支持')
     // 版本徽章由 sync 从 package.json 烘入，是版本哨兵
-    expect(text).toMatch(/v\d+\.\d+\.\d+/)
-    // 两个动作链接都指向正确地址且新标签页打开
+    expect(line1).toMatch(/v\d+\.\d+\.\d+/)
+    const flat = flatten(row)
     expect(flat).toContainEqual({ href: REPO, target: '_blank', rel: 'noopener noreferrer' })
     expect(flat).toContainEqual({ href: ISSUES, target: '_blank', rel: 'noopener noreferrer' })
-    // v2 不再有按钮式的 ★ / ×
+  })
+
+  it('确认按钮是 <button>，不是链接，且没有旧式 cta/hide 胶囊', () => {
+    fakeDocument('zh-CN')
+    const row = mountStarRow() as unknown as StubEl
+    const btn = byClass(row, 'dsh-star-support')!
+    expect(btn).toBeDefined()
+    expect(btn.tagName).toBe('button')
+    expect(btn.type).toBe('button')
     expect(byClass(row, 'dsh-star-cta')).toBeUndefined()
     expect(byClass(row, 'dsh-star-hide')).toBeUndefined()
   })
 
-  it('文案随 documentElement.lang 切换，未知语言回落英文', () => {
-    const cases: Array<[string, string]> = [
-      ['ja', 'お役に立っていますか'],
-      ['ko', '유용한가요'],
-      ['de', 'Hilfreich'],
-      ['pt', 'Achou útil'],
+  it('文案随 documentElement.lang 切换，未知语言回落英文（含 support 键）', () => {
+    const cases: Array<[string, string, string]> = [
+      ['ja', 'お役に立っていますか', 'サポートしました'],
+      ['ko', '유용한가요', '지원했습니다'],
+      ['de', 'Hilfreich', 'Unterstützt, danke'],
+      ['pt', 'Achou útil', 'Já apoiei'],
     ]
-    for (const [lang, probe] of cases) {
+    for (const [lang, ask, support] of cases) {
       fakeDocument(lang)
-      expect(JSON.stringify(flatten(mountStarRow() as unknown as StubEl))).toContain(probe)
+      const text = JSON.stringify(flatten(mountStarRow() as unknown as StubEl))
+      expect(text).toContain(ask)
+      expect(text).toContain(support)
     }
     fakeDocument('xx-YY')
-    expect(JSON.stringify(flatten(mountStarRow() as unknown as StubEl))).toContain('Finding it useful')
+    const en = JSON.stringify(flatten(mountStarRow() as unknown as StubEl))
+    expect(en).toContain('Finding it useful')
+    expect(en).toContain('Supported, thanks')
   })
 
-  it('点 ⭐ 照常跳转，随后收敛为中性一行并记住关闭态', () => {
+  it('点 ⭐ 只跳转，不收敛、不写任何键', () => {
     fakeDocument('zh-CN')
     const host = new StubEl('div')
     const row = mountStarRow() as unknown as StubEl
     host.appendChild(row)
     const star = byText(row, '去 GitHub 点个 Star')!
-    star.click()                       // 真 DOM 里锚点 click 即打开新标签页
-    star.onclick!({ prevented: false, stopped: false, preventDefault() {}, stopPropagation() {} })
+    star.click()
     expect(opened).toContainEqual({ href: REPO, target: '_blank' })
-    // 收敛：页脚换成中性链接行，话术不再出现
-    expect(JSON.stringify(flatten(host))).not.toContain('觉得好用')
-    expect(host.children[0]!.className).toBe('dsh-star-row')
-    expect(store.get('dsh.star.browser-cdp.v2.dismissed')).toBe('1')
+    expect(host.children[0]!.className).toBe('dsh-star-foot')
+    expect(store.get(SUPPORT_KEY)).toBeUndefined()
+    expect(JSON.stringify(flatten(host))).toContain('觉得好用')
   })
 
-  it('点 💬 issue 同样是「走过即收敛」，落地到 issues/new', () => {
+  it('点 💬 issue 只跳转，不收敛、不写任何键', () => {
     fakeDocument('zh-CN')
     const host = new StubEl('div')
     const row = mountStarRow() as unknown as StubEl
     host.appendChild(row)
     const issue = byText(row, '反馈建议')!
     issue.click()
-    issue.onclick!({ prevented: false, stopped: false, preventDefault() {}, stopPropagation() {} })
     expect(opened).toContainEqual({ href: ISSUES, target: '_blank' })
-    expect(host.children[0]!.className).toBe('dsh-star-row')
-    expect(store.get('dsh.star.browser-cdp.v2.dismissed')).toBe('1')
+    expect(host.children[0]!.className).toBe('dsh-star-foot')
+    expect(store.get(SUPPORT_KEY)).toBeUndefined()
   })
 
-  it('已关闭态：直接给中性一行（无话术、无页脚容器）', () => {
-    store.set('dsh.star.browser-cdp.v2.dismissed', '1')
+  it('按「我已支持」才写 v3.supported 并收敛为仓库地址 + 💬 issue', () => {
+    fakeDocument('zh-CN')
+    const host = new StubEl('div')
+    const row = mountStarRow() as unknown as StubEl
+    host.appendChild(row)
+    const btn = byClass(row, 'dsh-star-support')!
+    btn.onclick!({ prevented: false, stopped: false, preventDefault() {}, stopPropagation() {} })
+    expect(store.get(SUPPORT_KEY)).toBe('1')
+    const collapsed = host.children[0]!
+    expect(collapsed.className).toBe('dsh-star-foot-collapsed')
+    const flat = JSON.stringify(flatten(collapsed))
+    // 收敛后：保留仓库地址（中性链接）与 issue，去掉 star 话术与按钮
+    expect(flat).toContain(REPO)
+    expect(flat).toContain('反馈建议')
+    expect(flat).not.toContain('觉得好用')
+    expect(flat).not.toContain('我已支持')
+    expect(flat).not.toContain('去 GitHub 点个 Star')
+  })
+
+  it('已支持态（v3.supported=1）：直接给收敛形态，星号话术与按钮都消失', () => {
+    store.set(SUPPORT_KEY, '1')
     fakeDocument('zh-CN')
     const row = mountStarRow() as unknown as StubEl
-    expect(row.tagName).toBe('a')
-    expect(row.className).toBe('dsh-star-row')
-    expect(row.dataset.starNs).toBe('browser-cdp')
+    expect(row.className).toBe('dsh-star-foot-collapsed')
     const flat = flatten(row)
     expect(flat).toContainEqual({ href: REPO, target: '_blank', rel: 'noreferrer' })
+    expect(flat.some((v) => typeof v === 'object' && v.href === ISSUES)).toBe(true)
     expect(JSON.stringify(flat)).not.toContain('觉得好用')
-    expect(JSON.stringify(flat)).not.toContain('点个 Star')
+    expect(JSON.stringify(flat)).not.toContain('我已支持')
   })
 
-  it('旧键（≤2.0.25 误写）不生效：视为未关闭并就地清除，不当成用户意图', () => {
-    // 旧版把「点 ★」写成 dismissed=1，这一键是 bug 产物；读到即清、不迁值。
+  it('两个旧键（v2.dismissed / .dismissed）加载即清、不迁值，仍显示完整页脚', () => {
+    store.set('dsh.star.browser-cdp.v2.dismissed', '1')
     store.set('dsh.star.browser-cdp.dismissed', '1')
     fakeDocument('zh-CN')
     const row = mountStarRow() as unknown as StubEl
     expect(row.className).toBe('dsh-star-foot')
-    expect(store.get('dsh.star.browser-cdp.dismissed')).toBeUndefined()
-    expect(store.get('dsh.star.browser-cdp.v2.dismissed')).toBeUndefined()
+    expect(JSON.stringify(flatten(row))).toContain('觉得好用')
+    expect(store.has('dsh.star.browser-cdp.v2.dismissed')).toBe(false)
+    expect(store.has('dsh.star.browser-cdp.dismissed')).toBe(false)
+    expect(store.has(SUPPORT_KEY)).toBe(false)
   })
 })

@@ -1,3 +1,13 @@
+## 1.16.0-rc.3 (2026-11-29)
+
+**Star 页脚 v3：两行布局 + 显式「我已支持」确认，修复「随便点一下就消失」。**
+
+- 行1 = 版本 · 问句 · ⭐ Star · [我已支持]（确认按钮与 star 同行）；行2 = 💬 issue，star/issue 分离。
+- ⭐ / 💬 只跳转不收敛；只有按「我已支持」才写 `dsh.star.browser-cdp.v3.supported=1` 并收敛为「仓库地址 + 💬 issue」。
+- 旧键 `v2.dismissed` / `.dismissed` 加载即清、不迁值，老用户升级后重见提示。
+- 10 语 `STAR_FOOT_COPY` 新增 `support` 字段；真源 `_tools/star-row/starRow.ts` v3，sync 生成副本。
+- 测试：star-row.test.ts 改为 8 条 v3 断言（两行结构/按钮位置/点链接不收敛/点按钮才收敛/旧键清理/10语），全绿。
+
 # Changelog
 
 ## 1.16.0-rc.2 (2026-11-29)
