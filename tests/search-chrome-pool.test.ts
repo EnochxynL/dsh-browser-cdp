@@ -185,7 +185,10 @@ describe('复用校验含出口代理（task_1.3）', () => {
     expect(ep.reused).toBe(true)
     expect(ep.pid).toBe(pid)
     expect(ep.wsUrl).toBe(wsUrl)
-    expect(quickSearchChromeStatus(dir)).toMatchObject({ running: true, pid })
+    const status = quickSearchChromeStatus(dir)
+    expect(status.running).toBe(true)
+    expect(status.slots).toHaveLength(1)
+    expect(status.slots[0]).toMatchObject({ key: 'direct', pid, proxy: 'http://a.example:1', headless: false })
   })
 
   it('代理变了 → 不复用，杀旧建新（旧状态文件被清）', async () => {
@@ -384,5 +387,51 @@ describe('按槽关闭 / 全关（task_1.5）', () => {
     expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(false)
     await sleep(200)
     expect(isPidAlive(victimPid)).toBe(true) // 关键：没有误杀
+  })
+})
+
+/**
+ * 1.20.0-rc.4 — task_1.6：`quickSearchChromeStatus` 从单值改池视图。
+ *
+ * 兼容口径：`running` 保留，语义改为「**任一**槽在跑」（1.18.0 的调用方只拿它判断要不要收拾）；
+ * 具体是哪个槽由 `slots[]` 说清。空池 = `{running:false, slots:[]}`。
+ */
+describe('池状态视图（task_1.6）', () => {
+  it('空池返回 slots: []', () => {
+    expect(quickSearchChromeStatus()).toEqual({ running: false, slots: [] })
+  })
+
+  it('两槽各带 key / proxy / headless', async () => {
+    const dir = await tempStateDir()
+    await seedRecord(dir, 'direct', '')
+    await seedRecord(dir, 'proxy', 'http://p.example:9')
+
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', headless: true, keepAliveMs: 0 })
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'proxy', proxy: 'http://p.example:9', keepAliveMs: 0 })
+
+    const status = quickSearchChromeStatus(dir)
+    expect(status.running).toBe(true)
+    expect(status.slots).toHaveLength(2)
+
+    const byKey = new Map(status.slots.map((slot) => [slot.key, slot]))
+    expect(byKey.get('direct')).toMatchObject({ key: 'direct', running: true, proxy: '', headless: true })
+    expect(byKey.get('proxy')).toMatchObject({ key: 'proxy', running: true, proxy: 'http://p.example:9', headless: false })
+    for (const slot of status.slots) {
+      expect(typeof slot.pid).toBe('number')
+      expect(typeof slot.port).toBe('number')
+      expect(typeof slot.profileDir).toBe('string')
+    }
+  })
+
+  it('死掉的槽不出现在 slots 里', async () => {
+    const dir = await tempStateDir()
+    const direct = await seedRecord(dir, 'direct', '')
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+    expect(quickSearchChromeStatus(dir).slots).toHaveLength(1)
+
+    try { process.kill(direct.pid) } catch { /* ignore */ }
+    await waitForPidGone(direct.pid)
+
+    expect(quickSearchChromeStatus(dir)).toEqual({ running: false, slots: [] })
   })
 })

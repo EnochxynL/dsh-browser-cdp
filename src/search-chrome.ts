@@ -400,12 +400,41 @@ export async function shutdownAllQuickSearchChrome(stateDir?: string): Promise<v
   }
 }
 
-/** 当前是否有 quick-search Chrome 在跑（供 doctor / settings 展示）。 */
-export function quickSearchChromeStatus(stateDir?: string): { running: boolean; pid?: number; port?: number; profileDir?: string } {
+/** 单槽对外状态（doctor / 设置面板用）。三态 `state` 字段在 1B 的接管通道里补。 */
+export interface QuickSearchSlotStatus {
+  key: ChromeSlotKey
+  running: boolean
+  pid?: number
+  port?: number
+  profileDir?: string
+  /** 该槽当前实例的出口代理（`''` = 直连）。 */
+  proxy: string
+  headless: boolean
+}
+
+export interface QuickSearchPoolStatus {
+  /** 是否有**任一**槽在跑（池语义；1.18.0 的调用方只用它判断「要不要收拾」。 */
+  running: boolean
+  /** 只在跑的槽；空池就是 `[]`。 */
+  slots: QuickSearchSlotStatus[]
+}
+
+/** 实例池状态（供 doctor / settings 展示）。 */
+export function quickSearchChromeStatus(stateDir?: string): QuickSearchPoolStatus {
   void stateDir
-  const rec = slots.get(DEFAULT_SLOT_KEY)?.record
-  if (rec && isAlive(rec.pid)) {
-    return { running: true, pid: rec.pid, port: rec.port, profileDir: rec.profileDir }
+  const live: QuickSearchSlotStatus[] = []
+  for (const slot of slots.values()) {
+    const rec = slot.record
+    if (!isAlive(rec.pid)) continue
+    live.push({
+      key: slot.key,
+      running: true,
+      pid: rec.pid,
+      port: rec.port,
+      profileDir: rec.profileDir,
+      proxy: slot.proxy,
+      headless: slot.headless,
+    })
   }
-  return { running: false }
+  return { running: live.length > 0, slots: live }
 }

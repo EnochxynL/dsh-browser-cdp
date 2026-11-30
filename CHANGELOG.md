@@ -10,6 +10,25 @@
 
 # Changelog
 
+## 1.20.0-rc.4 (2026-11-30)
+
+**池状态视图：`quickSearchChromeStatus()` 返回 `slots[]`。**
+
+### 变更
+
+- `quickSearchChromeStatus()` → `{ running, slots: QuickSearchSlotStatus[] }`。
+  每槽带 `key / running / pid / port / profileDir / proxy / headless`。
+- `running` 保留但语义明确为「**任一**槽在跑」（1.18.0 的调用方只拿它判断要不要收拾）；
+  空池 = `{ running: false, slots: [] }`，死掉的槽不会出现在列表里。
+- 新导出类型 `QuickSearchSlotStatus` / `QuickSearchPoolStatus`。
+  三态 `state: 'headless' | 'headed-takeover' | 'stopped'` 留给 1B 的接管通道（rc.9）。
+
+### 验证
+
+- 新增 3 条用例（合计 19 条）：空池 `slots: []`；两槽各带 key/proxy/headless 且 pid/port/profileDir 齐全；
+  进程死掉后该槽从列表消失（`running` 回 false）。
+- 全量 `npm test`：**1550 passed / 15 skipped**，零回归。
+
 ## 1.20.0-rc.3 (2026-11-30)
 
 **按槽关闭 + 全关（插件卸载路径）。**
