@@ -10,6 +10,65 @@
 
 # Changelog
 
+## 1.20.0-rc.11 (2026-11-30)
+
+**接管态回落：连续 3 次成功自动切回无头。有头窗口只是「人过验证码」的临时手段，不是常态。**
+
+### 行为变更
+
+- `Record.successStreak`（落盘）：接管态下**连续成功**了几次。无头实例恒为 0——回落目标已达成，没什么可计。
+- 连续 **3** 次成功 → 自动回落：杀有头实例 → 同 profile 以**无头**重起 → 计数归零。
+  **profile 一个字节都不删**，人工过验证码后攒下的 cookie 跟着过去。
+- 空闲路径本来就是回落：有头实例闲着没人用，`armIdleTimer` 到点连进程带状态文件一起收掉，
+  下次 `ensure` 按默认（无头）重起。这条不需要新代码，只需要默认无头（rc.10 已翻），
+  本 rc 补上行为证据。
+- `QuickSearchSlotStatus.successStreak`（新增字段）：doctor 能解释「这个可见窗口为什么还开着 / 还差几次收摊」。
+  `quickSearchChromeStatus().slots[]` 的既有契约不变（仍只列在跑的槽）。
+
+### 实现
+
+- 新增 `revertQuickSearchChromeToHeadless(stateDir?, slotKey?, options?)`：与 `escalateQuickSearchChromeToHeaded`
+  **严格对称**——同 profile、只换模式、不删任何东西；已经是无头就幂等返回 `{ok:true, reverted:false}`（不重起，免得白丢页面）；
+  槽不存在 / 起不来一律 `{ok:false, reason}` 永不抛（失败前缀 `revert-failed: …`）。
+- 新增 `noteQuickSearchSuccess(stateDir?, slotKey?, options?)`：`browser-fetch` 每次 quickSearch 抓取成功后调用。
+  **先落盘再决定**——回落失败时计数不能丢，否则「每次都是一次成功」永远凑不满 N。
+  这也是它存在的理由：没有调用方的导出会被 tsdown 摇掉（rc.8/rc.9 的坑），回落必须有真实调用方。
+- 抽出 `respawnSlot(dir, key, rec, headless, options)`：接管与回落共用「杀进程 → 等 pid 真消失 →
+  清 `Singleton*` 锁 → 同 profile 重起」这一条路径，两个方向不再各写一遍。
+- 顺手修一处 escalate 的语义漏洞：**磁盘记录在、内存池没有**（宿主刚重启）且那个 pid 还活着时，
+  旧实现会无脑重起；现在先看记录里的 `headless` 与端点是否应答，已经是目标模式就复用。
+
+### 验证
+
+- 新增 `tests/search-chrome-revert.test.ts` **5 条**（spawn 打桩看真实 argv + 假 CDP HTTP 让池的复用判据成立）：
+  1. 连续 3 次成功 → 重起 1 次、argv 有 `--headless=new`、`--user-data-dir` 与首次逐字符相同、
+     记录 `headless:true` / `successStreak:0` / `pid` 换新 / profile 目录不变 / `Cookies` 内容一字不差；
+  2. 2 次不够（阈值 3）：不重起，计数落盘且 `quickSearchChromeStatus().slots[0].successStreak === 2`；
+     无头槽的成功不计数、不重起；
+  3. 空闲自毁也是回落：`keepAliveMs:150` 到点后 `state:'stopped'`，再次 `ensure` 重起为无头、
+     同一 profile、`Cookies` 保留；
+  4. 已经无头 → 幂等不重起；槽不存在 → `{ok:false, reason:'slot-not-running'}` 且不抛；
+  5. `browser-fetch` 成功一次 → 状态文件 `successStreak` 变 1（回落逻辑**真的有调用方**）。
+- 全量 **1578 passed / 14 skipped / 0 failed**；`tsc -p tsconfig.json --noEmit` **干净**（rc.10 之后
+  `tsconfig` 已排除跨仓的 `quicksearch-e2e`，那条既有 TS7016 不再出现在门禁里）。
+
+### 打包说明
+
+`noteQuickSearchSuccess` / `revertQuickSearchChromeToHeadless` / `successStreak` / `DEFAULT_REVERT_AFTER_SUCCESSES`
+在 `lib/index.js` 里都能 grep 到（`successStreak` 12 处）。`quickSearchSlotStatus` 仍为 0——`src/index.ts`
+的导出面是 rc.12（task_1B.5）。
+
+### 测试工艺补充（踩坑）
+
+- **假 CDP 端口不能随便给**：第一版回落测试把 `announce.wsUrl` 写成 `ws://127.0.0.1:1/...`，
+  结果池的复用判据 `endpointAnswers()` 判定「实例已死」→ 直接杀掉重建（默认无头），
+  于是「有头槽的成功计数」永远是 0。要么真起一个 `/json/version` 应答器，要么别指望复用。
+- **一条既有隐患被并发放大**：`tests/browser-fetch.test.ts` 的 trace 环形用例同步跑 205 次 fetch，
+  默认 5s 超时在全量并行下被打穿；vitest 的超时是**拒绝测试 promise 而不是取消它**，
+  于是它的 `finally`（恢复 `EGO_LINUX_STATE_DIR`）晚于下一条用例执行，
+  两条用例一起红（`runtime.profileDir` 指向别人的临时目录）。给这条重循环 `{ timeout: 30_000 }`。
+  不是本 rc 引入的 bug，是本 rc 的新增并行负载把它暴露出来的。
+
 ## 1.20.0-rc.10 (2026-11-30)
 
 **默认无头 + 撞上人机验证自动换有头窗口重试（bot-wall 有了自己的错误码）。**
