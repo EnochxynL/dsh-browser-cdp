@@ -24,6 +24,7 @@
  *  - the tab is created with `background: true` and never activated.
  */
 import dns from 'node:dns'
+import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { createEndpointResolver, type EndpointIO } from './worker/endpoint-authority.ts'
@@ -49,6 +50,27 @@ export interface FetchRenderedRequest {
    * used to smuggle login-state across profiles.
    */
   headers?: Record<string, string>
+  /**
+   * 1.17.0: opt-in call trace. Default false = zero disk writes. When true,
+   * each finished call appends one JSON line to
+   * `<egoStateDir>/browser-fetch.log`, capped at 200 lines (ring, oldest
+   * evicted). Lines carry: ts, port, pid, targetId, url, statusCode, bytes,
+   * ms, humanCheck. URL may contain search terms — the file stays local and
+   * the ring self-overwrites; keep trace off in steady state.
+   */
+  trace?: boolean
+}
+
+/** Ring capacity for the opt-in browser-fetch trace log (1.17.0). */
+export const TRACE_MAX_LINES = 200
+
+/** 1.17.0 trace helper: best-effort pid from browser.json (stale is fine). */
+function readLastKnownPid(): number | null {
+  try {
+    const raw = fs.readFileSync(path.join(resolveEgoStateDir(), 'browser.json'), 'utf8')
+    const pid = (JSON.parse(raw) as { pid?: unknown }).pid
+    return typeof pid === 'number' ? pid : null
+  } catch { return null }
 }
 
 export interface FetchRenderedOk {
@@ -208,16 +230,21 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
   const resolveEndpoint = deps.resolveEndpoint ?? createMainEndpointResolver()
   const connect = deps.connect ?? defaultConnect
 
-  async function fetchOnce(wsUrl: string, req: FetchRenderedRequest, budgetMs: number, byteCap: number, signal?: AbortSignal): Promise<FetchRenderedOk | FetchRenderedErr> {
+  async function fetchOnce(wsUrl: string, req: FetchRenderedRequest, budgetMs: number, byteCap: number, signal?: AbortSignal, onTarget?: (pid: number | null, targetId: string | null) => void): Promise<FetchRenderedOk | FetchRenderedErr> {
     let conn: CdpConn | null = null
     let targetId: string | null = null
     let sessionId: string | null = null
+    // 1.17.0 trace: pid comes from browser.json via the resolver-provided
+    // state snapshot; parse best-effort from the wsUrl host port is already
+    // done by the caller, pid is carried through browser.json by resolve.
+    const bjPid = readLastKnownPid()
     try {
       conn = await connect(wsUrl, 5000)
       const client = conn.client
       const created = await client.call('Target.createTarget', { url: 'about:blank', background: true }, undefined, 8000) as { targetId?: string }
       targetId = typeof created?.targetId === 'string' ? created.targetId : null
       if (!targetId) return err('nav-failed', 'Target.createTarget returned no targetId')
+      onTarget?.(bjPid ?? null, targetId)
       const attached = await client.call('Target.attachToTarget', { targetId, flatten: true }, undefined, 8000) as { sessionId?: string }
       sessionId = typeof attached?.sessionId === 'string' ? attached.sessionId : null
       if (!sessionId) return err('nav-failed', 'Target.attachToTarget returned no sessionId')
@@ -296,6 +323,7 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
 
   return {
     async fetchRenderedHtml(req, signal) {
+      const t0 = Date.now()
       let urlObj: URL
       try {
         urlObj = new URL(String(req?.url ?? ''))
@@ -319,23 +347,62 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       // Resolve + connect fresh every call; one endpoint-refresh retry when the
       // first attempt failed at connection level (browser restart, R6).
       let last: FetchRenderedOk | FetchRenderedErr = err('no-browser', 'no endpoint attempt made')
+      let lastPort: number | null = null
+      let lastPid: number | null = null
+      let lastTargetId: string | null = null
       for (let attempt = 0; attempt < 2; attempt++) {
         const wsUrl = await resolveEndpoint()
         if (wsUrl === null) return err('no-browser', 'no live browser endpoint (state files unprobed) — start the agent browser first')
+        const portMatch = wsUrl.match(/127\.0\.0\.1:(\d+)/)
+        lastPort = portMatch ? Number(portMatch[1]) : null
         try {
-          last = await fetchOnce(wsUrl, req, budgetMs, byteCap, signal)
+          last = await fetchOnce(wsUrl, req, budgetMs, byteCap, signal, (pid, targetId) => { lastPid = pid; lastTargetId = targetId })
         } catch (error) {
           last = err('nav-failed', error instanceof Error ? error.message : String(error))
         }
-        if (last.ok === true) return last
+        if (last.ok === true) return finish(last)
         const code = last.error.code
         // nav-failed covers connect-level deaths; retry once with a fresh endpoint.
-        if (code !== 'nav-failed' || attempt === 1 || signal?.aborted) return last
+        if (code !== 'nav-failed' || attempt === 1 || signal?.aborted) return finish(last)
       }
-      return last
+      return finish(last)
+
+      /** 1.17.0: single exit records the trace line when req.trace is on. */
+      async function finish(result: FetchRenderedOk | FetchRenderedErr): Promise<FetchRenderedOk | FetchRenderedErr> {
+        if (req.trace) {
+          const okLine = result.ok
+            ? { statusCode: result.statusCode, bytes: Buffer.byteLength(result.html, 'utf8'), humanCheck: result.humanCheck ?? null }
+            : { statusCode: null, bytes: 0, humanCheck: null, errorCode: result.error.code }
+          await appendTrace({
+            ts: new Date(t0).toISOString(),
+            port: lastPort,
+            pid: lastPid,
+            targetId: lastTargetId,
+            url: String(urlObj.href).slice(0, 500),
+            ms: Date.now() - t0,
+            ...okLine,
+          })
+        }
+        return result
+      }
     },
   }
 }
+
+/** 1.17.0: opt-in ring trace; never called when req.trace is falsy. */
+async function appendTrace(line: Record<string, unknown>): Promise<void> {
+    try {
+      const logPath = path.join(resolveEgoStateDir(), 'browser-fetch.log')
+      let lines: string[] = []
+      try {
+        const raw = await fsp.readFile(logPath, 'utf8')
+        lines = raw.split('\n').filter((l) => l.trim() !== '')
+      } catch { /* first write */ }
+      lines.push(JSON.stringify(line))
+      if (lines.length > TRACE_MAX_LINES) lines = lines.slice(lines.length - TRACE_MAX_LINES)
+      await fsp.writeFile(logPath, lines.join('\n') + '\n', 'utf8')
+    } catch { /* tracing must never break the fetch */ }
+  }
 
 function err(code: BrowserFetchErrorCode, message: string): FetchRenderedErr {
   return { ok: false, error: { code, message: message.slice(0, 300) } }

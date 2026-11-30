@@ -10,6 +10,16 @@
 
 # Changelog
 
+## 1.17.0-rc.3 (2026-11-30)
+
+**browser-fetch trace 环形日志（缺陷 #5：可观测性为零）。**
+
+- `FetchRenderedRequest.trace?: boolean`，**默认 false = 零写盘**。
+- 开启时每次调用（成功/失败都记）追加一行 JSON 到 `<egoStateDir>/browser-fetch.log`：{ts,port,pid,targetId,url,statusCode,bytes,ms,humanCheck,errorCode?}。
+- 环形 200 条（TRACE_MAX_LINES），最旧被挤出；URL 截 500 字符。
+- 修复点：成功路径也要过 finish()（首版只记了失败）；tracing 任何错误不反噬 fetch 本身。
+- 测试 +3（关=零写盘间接断言/205 次调用封顶 200+末行验证/失败行带 errorCode），全量 1489 passed。
+
 ## 1.17.0-rc.2 (2026-11-30)
 
 **browser-fetch headers 白名单（缺陷 #4：请求特征裸奔的最小口子）。**
