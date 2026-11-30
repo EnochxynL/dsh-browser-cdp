@@ -10,6 +10,58 @@
 
 # Changelog
 
+## 1.20.0-rc.12 (2026-11-30)
+
+**quick-search 实例池有了宿主面（`browser-quick-search` 服务）：doctor 问状态、面板按钮切有头/收摊。Phase 1B 收口。**
+
+### 新增跨插件服务
+
+`ctx.provide('browser-quick-search', …)`，与 `browser-fetch` **分开提供**：
+
+| 方法 | 用途 |
+|---|---|
+| `pool()` | 池视图，只列**在跑**的槽（rc.4/1.18.0 契约，空池 `[]`） |
+| `slot(key = 'direct')` | 单槽视图，**含 `'stopped'`** —— doctor 要的恰恰是「它没在跑」 |
+| `escalate(key = 'direct')` | 无头 → 有头（同 profile），面板上的「我要自己过验证码」 |
+| `revert(key = 'direct')` | 有头 → 无头（同 profile），面板上的「收摊」；已无头则幂等 |
+| `noteSuccess(key = 'direct')` | 记一次成功（doctor / 冒烟用例模拟「N 次成功」） |
+| `shutdown(key = 'direct')` / `shutdownAll()` | 关槽 / 关全部 + 磁盘孤儿，幂等永不抛 |
+| `name` / `version` / `revertAfterSuccesses` | 服务名、服务面版本（只增不改）、回落阈值 |
+
+为什么**不并进 `browser-fetch`**：抓一页是任何消费方都能借的能力，管进程池是**运维面**——
+混在一起的后果是某个消费方顺手把用户的可见窗口杀了。服务面版本号（`version: 1`）留给
+宿主/面板判断字段是否齐全。
+
+### 实现
+
+- 新增 `src/quick-search-service.ts`：纯装配工厂 `createQuickSearchService(options)`，
+  构造零成本（不起进程、不读盘），所有动作都在方法被调用时发生——DSH 里插件频繁挂载/卸载。
+- `stateDir` **不在构造时固化**：缺省时每次调用都让 `resolveEgoStateDir()` 现解析，
+  这样测试隔离与用户的真实目录不会打架。
+- `src/index.ts` 的 `apply()` 在 provide `browser-fetch` 之后再 provide 本服务；
+  任一步失败只 warn，不影响插件挂载。
+
+### 验证
+
+- 新增 `tests/quick-search-service.test.ts` **5 条**（**不打桩 spawn**——宿主面必须在一个
+  Chrome 都没起的情况下也能如实回答）：
+  1. **服务面基线**：`name` / `version` / `revertAfterSuccesses` 与服务键集合精确断言
+     （键漂移必须先在测试里显式改，不能悄悄删方法）；
+  2. 空池 `{running:false, slots:[]}`、空槽 `state:'stopped'`，且**不偷偷起进程**；
+  3. 没有可升级的槽时 `escalate` / `revert` / `noteSuccess` 全部 `{ok:false, reason:'slot-not-running'}` 且不抛；
+  4. 磁盘残留记录（进程已死）：`slot()` 报 `stopped` 且带 pid/profile/streak，池视图仍不列它，
+     `escalate` 拒绝为它起新进程；
+  5. `shutdown` / `shutdownAll` 幂等（连调两次不抛）。
+- `tests/host-smoke.test.ts` 新增 1 条：**用最小 ctx 真跑 `apply()`**，断言两个服务都被
+  `provide` 了、方法齐全、空池不抛。这是「真的挂上了」的证据——grep 产物只能证明代码在包里。
+- 全量 **1584 passed / 14 skipped / 0 failed**；`tsc --noEmit` 干净。
+
+### 打包说明
+
+`quickSearchSlotStatus` 这个从 rc.9 起一直为 0 的符号**终于进包**了（宿主面是它的第一个调用方）：
+`grep -c QUICK_SEARCH_SERVICE_NAME lib/index.js` = 4、`quickSearchSlotStatus` = 2、
+`createQuickSearchService` = 2。**Phase 1B 到此收口**（task_1B.1–1B.5 全部交付）。
+
 ## 1.20.0-rc.11 (2026-11-30)
 
 **接管态回落：连续 3 次成功自动切回无头。有头窗口只是「人过验证码」的临时手段，不是常态。**
