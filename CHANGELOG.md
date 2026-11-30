@@ -10,6 +10,44 @@
 
 # Changelog
 
+## 1.20.0-rc.8 (2026-11-30)
+
+**有头接管：无头实例撞人机验证时，同 profile 换可见窗口重起 —— Phase 1B 开始。**
+
+### 变更
+
+- `search-chrome.ts` 新增 `escalateQuickSearchChromeToHeaded(stateDir?, slotKey?)`：
+  杀掉无头实例（**只杀进程，不删 profile**）→ 用**同一个 profile 路径** `headless:false` 重起 →
+  返回 `{ok, pid, port, profileDir, reused?}`；槽不存在或起不来返回 `{ok:false, reason}`，**永不抛**。
+- 幂等：该槽本来就在有头态时直接 `{ok:true, reused:true}`，不做无谓重起（重起会丢掉当前页面）。
+- 出口代理随槽保留：升级时把 `record.proxy` 原样带给新实例，不会因为接管悄悄换出口。
+
+### 顺带修掉两个真机坑
+
+- **kill 是异步的**：新增 `waitForPidGone`（50ms 轮询，默认 5s 上限），不等 pid 真消失就重起会抢不到
+  Chrome 的 profile 锁。
+- **强杀残留单实例锁**：Windows 的 `TerminateProcess` 不给进程清理机会，会留下 `SingletonLock` /
+  `SingletonCookie` / `SingletonSocket`，新实例看到就认为「profile 已被占用」直接退出（表现为
+  升级后一个窗口都不出现）。新增 `clearProfileLocks`，只删这三样，profile 其余内容（含 cookie）一字不动。
+
+### 验证
+
+- 新增 `tests/search-chrome-escalate.test.ts` 4 条（spawn 打桩，看真实 argv）：
+  - 槽不存在 → `{ok:false, reason:'slot-not-running'}`、不抛、不起进程；
+  - 无头 → 有头：第二次 argv **没有** `--headless`、`--user-data-dir` 与升级前逐字符相同、
+    `--proxy-server` 仍在；
+  - profile 不删：预置的 `Cookies` 文件升级后内容不变、残留 `SingletonLock` 被清、目录仍在；
+  - 已是 headed → `reused:true` 且 spawn 只被调用一次。
+- 全量单测 1565 passed / 15 skipped（rc.7 的 1561 + 4）；`tsc --noEmit` 仍只有那 1 条既有 TS7016
+  （`tests/quicksearch-e2e.test.ts` 引用 union-search 的 `lib/index.js`，该包 `dts:false`）。
+
+### 打包说明（很重要，别当成漏构建）
+
+`escalateQuickSearchChromeToHeaded` 目前**不在** `lib/index.js` 里：入口没有再导出它、也还没有调用方，
+tsdown 按常理把它摇掉了（本 rc 之后 `grep escalateQuickSearchChromeToHeaded lib/index.js` 得 0 是正常的）。
+它第一次真正进包是 rc.10 —— `ensureQuickSearchChrome` 的 `allowHeadedTakeover` 分支会调它；
+对外出口是 rc.12（task_1B.5）。本 rc 的证据在 `src/` + 单测，不在产物里。
+
 ## 1.20.0-rc.7 (2026-11-30)
 
 **出口从请求一路透传到 Chrome 启动参数 —— Phase 1（实例池）收口。**
