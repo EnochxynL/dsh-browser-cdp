@@ -31,6 +31,7 @@ import type { BrowserLink, BrowserLinkKind } from '../types.ts'
 import { cdpRuntime } from './cdp-runtime.ts'
 import { egoCliRuntime } from './ego-cli-runtime.ts'
 import { lightpandaRuntime } from './lightpanda-runtime.ts'
+import { obscuraRuntime } from './obscura-runtime.ts'
 import { tabbitRuntime } from './tabbit-runtime.ts'
 
 /** One tool invocation routed through a runtime's own protocol. */
@@ -100,7 +101,7 @@ export interface BackendRuntime {
   }
 }
 
-const RUNTIMES: readonly BackendRuntime[] = [cdpRuntime, egoCliRuntime, lightpandaRuntime, tabbitRuntime]
+const RUNTIMES: readonly BackendRuntime[] = [cdpRuntime, egoCliRuntime, lightpandaRuntime, tabbitRuntime, obscuraRuntime]
 
 /** The runtime for a link kind, or null for an unknown kind (never throws). */
 export function runtimeOf(kind: BrowserLinkKind | string | undefined): BackendRuntime | null {

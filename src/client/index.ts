@@ -18,7 +18,8 @@ const bcdpRouteBase = (function () {
 const bcdpRoute = function (path: string) { return bcdpRouteBase + path }
 const fetchBcdp = function (path: string, init?: RequestInit) { return fetch(bcdpRoute(path), init) }
 
-import { addRow, applyProbe, buildCdpRow, buildCliRow, buildLpRow, buildTabbitRow, hasCliLink, hasLpLink, hasTabbitLink, isFull, isValidEndpoint, MAX_LINKS, moveRow, removeRow, updateRow } from './fam-links'
+import { addRow, applyProbe, buildCdpRow, buildCliRow, buildLpRow, buildObscuraRow, buildTabbitRow, hasCliLink, hasLpLink, hasObscuraLink, hasTabbitLink, isFull, isValidEndpoint, MAX_LINKS, moveRow, removeRow, updateRow } from './fam-links'
+import { OBSCURA_COPY_EN, OBSCURA_COPY_ZH } from './obscura-locale'
 import { fromRatio, normalizeStored, toRatio, type RatioPos, type Viewport } from './fab-pos'
 import { commitField } from './fam-write'
 import { shouldShowGen1SettingsGear } from './gen1-gate'
@@ -219,6 +220,9 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 			linksAddCli: 'Add local ego CLI',
 			linksAddLp: 'Add Lightpanda (managed)',
 			linksAddLpExists: 'The Lightpanda link already exists — local-only, one per machine',
+			// obscura 通道的文案单独成文件（src/client/obscura-locale.ts）：locale 棘轮
+			// 只统计 index.ts 里的硬编码 CJK，新中文直接写在这里会顶破基线。
+			...OBSCURA_COPY_EN,
 			linksAddTabbit: 'Add Tabbit CLI',
 			linksAddTabbitExists: 'The Tabbit link already exists — local-only, one per machine',
 			linksTabbitPathHint: 'Empty = auto-detect (%LOCALAPPDATA%\\Tabbit\\LocalAgent\\bin)',
@@ -356,6 +360,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 			linksAddCli: '添加本机 ego CLI',
 			linksAddLp: '添加 Lightpanda（受管）',
 			linksAddLpExists: 'Lightpanda 连接已存在——仅限本机，一台机器只允许一条',
+			...OBSCURA_COPY_ZH,
 			linksAddTabbit: '添加 Tabbit CLI',
 			linksAddTabbitExists: 'Tabbit 连接已存在——仅限本机，一台机器只允许一条',
 			linksTabbitPathHint: '留空 = 自动检测 (%LOCALAPPDATA%\\Tabbit\\LocalAgent\\bin)',
@@ -1563,6 +1568,8 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 			var addLpPath = addLpPathState[0], setAddLpPath = addLpPathState[1]
 			var addTabbitPathState = React.useState('')
 			var addTabbitPath = addTabbitPathState[0], setAddTabbitPath = addTabbitPathState[1]
+			var addObscuraPathState = React.useState('')
+			var addObscuraPath = addObscuraPathState[0], setAddObscuraPath = addObscuraPathState[1]
 
 			var btnStyle = { font: 'inherit', fontSize: '12px', cursor: writable ? 'pointer' : 'not-allowed', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', background: 'none', color: 'var(--dsw-alias-label-primary, inherit)', borderRadius: '8px', padding: '2px 8px', flex: '0 0 auto' }
 			var badgeStyle = { fontSize: '10px', fontWeight: 600, letterSpacing: '.04em', flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.7))', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.25))', borderRadius: '6px', padding: '0 5px', lineHeight: '16px' }
@@ -1613,6 +1620,24 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 					void commitField(scope, 'activeTargetId', res.links[res.links.length - 1].id)
 				}
 				setAddTabbitPath(''); setErrText('')
+			}
+			function addObscura() {
+				var res = addRow(links, buildObscuraRow({ label: '', servePath: addObscuraPath }))
+				if (res.code) {
+					// 单例拒绝与上限拒绝必须分开报：把「已存在」说成「到上限了」
+					// 会让用户去找一个不存在的限制。
+					setErrText(res.code === 'link-limit-reached'
+						? limitText()
+						: res.code === 'obscura-already-exists'
+							? wt('linksAddObscuraExists')
+							: wt('linksAddObscuraExists'))
+					return
+				}
+				writeLinks(res.links)
+				if (activeId === '') {
+					void commitField(scope, 'activeTargetId', res.links[res.links.length - 1].id)
+				}
+				setAddObscuraPath(''); setErrText('')
 			}
 			function removeOne(row: any) {
 				var res = removeRow(links, row.id)
@@ -1670,6 +1695,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 						var isCli = row.kind === 'ego-cli'
 						var isLp = row.kind === 'lightpanda'
 						var isTabbit = row.kind === 'tabbit-cli'
+						var isObscura = row.kind === 'obscura'
 						var isActive = row.id !== undefined && row.id === activeId
 						var probeBadge: any = null
 						if (row.probeStatus === 'ok' || row.probeStatus === 'error') {
@@ -1683,7 +1709,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 								h(FamSwitch, { checked: row.enabled === true, writable: writable,
 									title: wt('linksEnabled'),
 									onToggle: function (next: boolean) { writeLinks(updateRow(links, row.id, { enabled: next })) } }),
-								h('span', { style: badgeStyle }, isCli ? 'CLI' : isLp ? wt('badgeLpHeadless') : isTabbit ? 'TABBIT' : 'CDP'),
+								h('span', { style: badgeStyle }, isCli ? 'CLI' : isLp ? wt('badgeLpHeadless') : isTabbit ? 'TABBIT' : isObscura ? wt('badgeObscuraHeadless') : 'CDP'),
 								h(FamRowInput, { v: row.label || '', writable: writable, placeholder: wt('linksLabel'),
 									onCommit: function (v: any) { writeLinks(updateRow(links, row.id, { label: v })) } }),
 								probeBadge,
@@ -1698,11 +1724,11 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 										} },
 										wt('linksActivate'))),
 							h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-								h(FamRowInput, { v: (isCli || isTabbit ? row.cliPath : isLp ? row.servePath : row.endpoint) || '', writable: writable,
-									placeholder: isCli ? wt('linksCliPathHint') : isTabbit ? wt('linksTabbitPathHint') : isLp ? wt('linksLpPathHint') : wt('linksEndpointHint'),
+								h(FamRowInput, { v: (isCli || isTabbit ? row.cliPath : (isLp || isObscura) ? row.servePath : row.endpoint) || '', writable: writable,
+									placeholder: isCli ? wt('linksCliPathHint') : isTabbit ? wt('linksTabbitPathHint') : isObscura ? wt('linksObscuraPathHint') : isLp ? wt('linksLpPathHint') : wt('linksEndpointHint'),
 									onCommit: function (v: any) {
 										if (isCli || isTabbit) { writeLinks(updateRow(links, row.id, { cliPath: v })); return }
-										if (isLp) { writeLinks(updateRow(links, row.id, { servePath: v })); return }
+										if (isLp || isObscura) { writeLinks(updateRow(links, row.id, { servePath: v })); return }
 										if (!isValidEndpoint(v)) { setErrText(wt('linksEndpointInvalid')); return }
 										writeLinks(updateRow(links, row.id, { endpoint: v }))
 									} }),
@@ -1711,7 +1737,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 								// produce `taskSpaces is not defined` on every call. The host now
 								// always injects the harness (and the probe auto-drops the flag
 								// for CLIs that reject it), so there is nothing left to switch.
-								!isCli && !isLp && !isTabbit ? h('button', { type: 'button', disabled: !writable || probingId === row.id, style: btnStyle,
+								!isCli && !isLp && !isTabbit && !isObscura ? h('button', { type: 'button', disabled: !writable || probingId === row.id, style: btnStyle,
 									onClick: function () { probeOne(row) } },
 									probingId === row.id ? wt('linksProbing') : wt('linksProbe')) : null,
 								h('button', { type: 'button', disabled: !writable || idx === 0, title: wt('linksMoveUp'), style: btnStyle,
@@ -1720,10 +1746,18 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 									onClick: function () { writeLinks(moveRow(links, row.id, 1)) } }, '↓'),
 								h('button', { type: 'button', disabled: !writable, title: wt('linksRemove'), style: btnStyle,
 									onClick: function () { removeOne(row) } }, '✕'),
-								(isCli || isLp || isTabbit) && cdpMode === 'remote'
+								(isCli || isLp || isTabbit || isObscura) && cdpMode === 'remote'
 									? h('span', { style: { fontSize: '11px', color: '#ff9f0a', flex: '1 1 100%' } }, wt(isCli || isTabbit ? 'linksCliRemoteWarn' : 'linksLpRemoteWarn'))
 									: null,
 								isLp ? h('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.7))', flex: '1 1 100%' } }, wt('linksLpHeadlessHint'))
+									: null,
+								isObscura
+									? h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: '1 1 100%' } },
+										h(FamRowInput, { v: row.storageDir || '', writable: writable, placeholder: wt('linksObscuraStorageHint'),
+											onCommit: function (v: any) { writeLinks(updateRow(links, row.id, { storageDir: v })) } }),
+										h(FamSwitch, { checked: row.stealth !== false, writable: writable, title: wt('linksObscuraStealth'),
+											onToggle: function (next: boolean) { writeLinks(updateRow(links, row.id, { stealth: next })) } }),
+										h('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.7))' } }, wt('linksObscuraStealth')))
 									: null))
 					}),
 				localRow,
@@ -1765,6 +1799,15 @@ h('button', { type: 'button', disabled: !writable || isFull(links) || hasCliLink
 						h('button', { type: 'button', disabled: !writable || isFull(links) || hasTabbitLink(links),
 							title: hasTabbitLink(links) ? wt('linksAddTabbitExists') : (isFull(links) ? limitText() : undefined),
 							style: btnStyle, onClick: addTabbit }, wt('linksAddTabbit'))),
+					h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+						h('input', { type: 'text', value: addObscuraPath, disabled: !writable || isFull(links) || hasObscuraLink(links),
+							placeholder: wt('linksObscuraPathHint'),
+							style: Object.assign({ flex: '1 1 160px', minWidth: 0 }, inputStyle),
+							onChange: function (e: any) { setAddObscuraPath(e.target.value) },
+							onKeyDown: function (e: any) { if (e.key === 'Enter') { addObscura() } } }),
+						h('button', { type: 'button', disabled: !writable || isFull(links) || hasObscuraLink(links),
+							title: hasObscuraLink(links) ? wt('linksAddObscuraExists') : (isFull(links) ? limitText() : undefined),
+							style: btnStyle, onClick: addObscura }, wt('linksAddObscura'))),
 					errText ? h('div', { style: { fontSize: '11px', color: '#ff453a' } }, errText) : null))
 		}
 

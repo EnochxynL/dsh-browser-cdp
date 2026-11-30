@@ -118,7 +118,7 @@ export interface EgoContext {
  * (enforced in `sanitizeLinks` / `upsertLink` / the panel). Array order is the
  * priority order and is unchanged by this widening.
  */
-export type BrowserLinkKind = 'cdp' | 'ego-cli' | 'lightpanda' | 'tabbit-cli'
+export type BrowserLinkKind = 'cdp' | 'ego-cli' | 'lightpanda' | 'tabbit-cli' | 'obscura'
 
 /** Fields every sequence entry shares. */
 export interface LinkBase {
@@ -136,7 +136,7 @@ export interface LinkBase {
   probeCode?: string
   probeAt?: number
   /** Engine recognized from the last successful probe (`/json/version` `Browser` field). Absent on pre-Lightpanda rows → read as `'unknown'`. `'tabbit'` is set explicitly for tabbit-cli links (not detected from Browser string). */
-  probeEngine?: 'chrome' | 'lightpanda' | 'tabbit' | 'unknown'
+  probeEngine?: 'chrome' | 'lightpanda' | 'tabbit' | 'obscura' | 'unknown'
 }
 
 /** `kind: 'cdp'` — exactly what R1 shipped. */
@@ -189,8 +189,28 @@ export interface TabbitCliLink extends LinkBase {
   cliPath: string
 }
 
+/**
+ * `kind: 'obscura'` — a MANAGED obscura serve (headless CDP, native on every
+ * platform). Unlike Lightpanda it renders JS properly and needs no WSL2, but it
+ * is still WINDOWLESS: no human can solve a captcha there, so it can never
+ * backstop a manual flow (that is what the headed kinds are for).
+ *
+ * Browser state is scoped PER WEBSOCKET (findings §2.1), so this kind drives its
+ * own executor channel instead of injecting a wsUrl — see
+ * `runtime/obscura-runtime.ts` and `obscura/session.ts`.
+ */
+export interface ObscuraLink extends LinkBase {
+  kind: 'obscura'
+  /** '' = auto-resolve (PATH → C:/Program Files/opt/... → %LOCALAPPDATA% → bare 'obscura'). */
+  servePath: string
+  /** '' = default `<stateDir>/obscura-profile`. Cookies persist across restarts only. */
+  storageDir: string
+  /** Default true: consistent fingerprint + TLS impersonation + tracker blocking. */
+  stealth: boolean
+}
+
 /** One slot of the user's ordered connection sequence. */
-export type BrowserLink = CdpLink | EgoCliLink | LightpandaLink | TabbitCliLink
+export type BrowserLink = CdpLink | EgoCliLink | LightpandaLink | TabbitCliLink | ObscuraLink
 
 /** @deprecated R7 renamed this to `CdpLink`; kept so R1-era imports still resolve. */
 export type CdpTarget = CdpLink
@@ -327,6 +347,8 @@ export interface ResolvedConfig {
   localUserDataDir: string
   /** Lightpanda backend — extra `lightpanda serve` args (managed flags filtered by the launcher). */
   lightpandaArgs: string
+  /** Obscura backend — extra `obscura serve` args (managed flags filtered by the launcher). */
+  obscuraArgs: string
   // ── 阶段 10: JEV/Laya judge (see design-jev-pipeline.md) ────────────────
   //
   // These are first-class config, not "integration prerequisites in a footnote".

@@ -10,6 +10,31 @@
 
 # Changelog
 
+## 1.19.0 (2026-06-21)
+
+**第五类连接通道：obscura（受管无头 CDP 引擎）。**
+
+### 新增
+
+- **`kind: 'obscura'` 连接行**：原生跨平台无头 CDP 服务器（本机实测 0.2.7 / `Chrome/145.0.0.0`），**渲染 JS**，所以 `bcdp_*` 可用度接近 Chrome。设置面板新增「添加 obscura（受管）」，单例（一台机器一条）。
+- **托管生命周期**（`src/cdp/launcher.ts`）：`discoverObscuraBinary` / `buildObscuraServeArgs` / `launchObscuraServe`。单例 record 复用、与受管 Chrome / Lightpanda 互斥、`--workers 1` 恒在、`--allow-private-network` 恒在（引擎默认阻断回环，不传则本地页面全不可达）、`--ready-file` 用系统临时目录的**原生**路径（`/tmp/...` 实测 os error 3）。
+- **`src/obscura/session.ts`**：全程**一条** ws。obscura 浏览器状态是 per-websocket 的（A 写的 cookie B 读不到；B 按 A 的 targetId attach = `Target not found`；编号从 `page-1` 重来），所以断线即清空 target 表、按需在 2s 后重拨。`createTarget` 只传 `about:blank`（传真实 URL 实测出现过 20s 超时），导航一律走 `Page.navigate`。
+- **`src/obscura/tools.ts`**：21 个工具的 CDP 翻译层（navigate / snapshot / page_info / read_element / js / script / click / fill / key / hover / select / check / scroll / screenshot / tab / wait / http / space / status / help / doctor）。不支持的 10 类（upload / download / dialog / captcha / wait_for_human / auth_flush / login_import / drag / cdp / jev_*）显式报错，**不回退 ego 路径**。
+- **`src/runtime/obscura-runtime.ts`**：`injectsEndpoint: false` + `exec` 通道 + `egoRuntime: false`。这一条是整套方案的地基：注入端点 = 每次调用一个新连接 = 每次都换白板浏览器。
+- **union-search 联动**：`detectDomesticBotWall` 增加 `<title>` 判据（百度安全验证中间页挂到非 bcebos 域名时只有标题可判），配套 5 条回归用例。
+
+### 已知限制（写进文档与错误文案，不假装能做）
+
+- 无窗口 → 验证码无法人工解决，请切有头通道。
+- cookie 只在 serve **进程重启后**从 `--storage-dir` 恢复；同进程内换连接不共享。
+- 观察窗 screencast 是 activity-driven：页面静止时几乎不出帧，不是卡死。
+- 二进制不打包、不下载（GPL 成分），只探测本地已装。
+
+### 验证
+
+- 插件单测 1529 passed / 15 skipped（基线 1491）；新增 38 条：launcher 发现/argv、session 重连清表、runtime 能力位、工具面封口、真机端到端（无二进制时自动跳过）。
+- union-search 270/270；`tsc host/client` 无输出。
+
 ## 1.18.0 (2026-11-30)
 
 **快速搜索专用 Chrome（`quickSearch` flag）—— 补上 ego-cli 通道缺失的那条连接通路。**

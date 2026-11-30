@@ -36,6 +36,10 @@ export const LP_LABEL = 'Lightpanda（受管）'
 /** Tabbit CLI singleton default label — mirrors host `TABBIT_CLI_LABEL`. */
 export const TABBIT_CLI_LABEL = 'Tabbit 浏览器'
 
+/** Obscura managed-serve singleton default label — lives in the locale module. */
+export { OBSCURA_LABEL } from './obscura-locale'
+import { OBSCURA_LABEL as OBSCURA_ROW_LABEL } from './obscura-locale'
+
 /**
  * Loose view of one stored row. Every field is optional because the settings
  * union's keys are runtime-optional and rows may predate a field; rows we
@@ -49,6 +53,8 @@ export interface FamLinkRow {
 	cliPath?: string
 	useSdkPath?: boolean
 	servePath?: string
+	storageDir?: string
+	stealth?: boolean
 	enabled?: boolean
 	note?: string
 	probeStatus?: 'unknown' | 'ok' | 'error'
@@ -60,7 +66,7 @@ export interface FamLinkRow {
 }
 
 /** Structured rejection codes — mirror the host `upsertLink` vocabulary. */
-export type FamAddErrorCode = 'ego-cli-already-exists' | 'lightpanda-already-exists' | 'tabbit-cli-already-exists' | 'link-limit-reached' | 'unusable-row'
+export type FamAddErrorCode = 'ego-cli-already-exists' | 'lightpanda-already-exists' | 'tabbit-cli-already-exists' | 'obscura-already-exists' | 'link-limit-reached' | 'unusable-row'
 
 /** Flat add result: `code` present = rejected (mirror of upsertLink's `{ok,code}`). */
 export interface FamAddResult {
@@ -184,6 +190,37 @@ export function buildTabbitRow(input: { label?: string; cliPath?: string }): Fam
 	}
 }
 
+/**
+ * Full-field obscura row (`servePath` / `storageDir` '' = host auto-resolve). A
+ * second row anywhere in the array would be dropped on read, so the card must
+ * refuse it (see `addRow`).
+ */
+export function buildObscuraRow(input: { label?: string; servePath?: string; storageDir?: string; stealth?: boolean }): FamLinkRow {
+	const servePath = trimmed(input.servePath)
+	return {
+		kind: 'obscura',
+		id: newLinkId(),
+		label: trimmed(input.label) || servePath || OBSCURA_ROW_LABEL,
+		servePath,
+		storageDir: trimmed(input.storageDir),
+		// Default ON: stealth is the consistent fingerprint / TLS impersonation
+		// that made the fetch path work on Baidu (findings §3).
+		stealth: input.stealth !== false,
+		enabled: true,
+		note: '',
+		probeStatus: 'unknown',
+		probeLatencyMs: 0,
+		probeError: '',
+		probeCode: '',
+		probeAt: 0,
+	}
+}
+
+/** Second obscura anywhere in the array would be silently dropped on read. */
+export function hasObscuraLink(links: FamLinkRow[]): boolean {
+	return links.some(function (row) { return row.kind === 'obscura' })
+}
+
 export function isFull(links: FamLinkRow[]): boolean {
 	return links.length >= MAX_LINKS
 }
@@ -197,6 +234,7 @@ export function addRow(links: FamLinkRow[], row: FamLinkRow): FamAddResult {
 	if (row.kind === 'ego-cli' && hasCliLink(links)) return { links, code: 'ego-cli-already-exists' }
 	if (row.kind === 'lightpanda' && hasLpLink(links)) return { links, code: 'lightpanda-already-exists' }
 	if (row.kind === 'tabbit-cli' && hasTabbitLink(links)) return { links, code: 'tabbit-cli-already-exists' }
+	if (row.kind === 'obscura' && hasObscuraLink(links)) return { links, code: 'obscura-already-exists' }
 	if (links.length >= MAX_LINKS) return { links, code: 'link-limit-reached' }
 	if (row.kind === 'cdp' && !isValidEndpoint(row.endpoint)) return { links, code: 'unusable-row' }
 	return { links: links.concat([row]) }

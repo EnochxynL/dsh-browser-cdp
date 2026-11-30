@@ -14,6 +14,9 @@ const EXPECTED = [
   { kind: 'ego-cli', frames: 'ego-cli-poll', worker: false, inventory: false, egoRuntime: true, panelActions: true },
   { kind: 'lightpanda', frames: 'cdp-worker', worker: true, inventory: false, egoRuntime: true, panelActions: false },
   { kind: 'tabbit-cli', frames: 'tabbit-poll', worker: false, inventory: true, egoRuntime: false, panelActions: false },
+  // obscura: a real CDP endpoint (screencast exists, activity-driven) but it
+  // drives its own exec channel, so it never spawns the ego runtime.
+  { kind: 'obscura', frames: 'cdp-worker', worker: true, inventory: false, egoRuntime: false, panelActions: false },
 ] as const
 
 describe('frame source table', () => {

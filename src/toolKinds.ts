@@ -49,6 +49,45 @@ const TABBIT_CLI_TOOLS = [
 ] as const
 
 /**
+ * obscura 通道能翻译的工具（21 项）。
+ *
+ * 与 tabbit 的关键差别：obscura 是**真 CDP**（渲染 JS），所以 Input./DOM./
+ * Runtime./Page. 全族都能用 —— 排除项只剩「依赖真窗口或宿主进程」的那些：
+ *  - `bcdp_captcha` / `wait_for_human`：无窗口，人没法在 obscura 上解验证码；
+ *  - `bcdp_upload` / `download` / `dialog`：需要宿主侧文件系统与浏览器 UI 事件；
+ *  - `bcdp_auth_flush` / `login_import`：cookie 只在**进程重启后**才恢复
+ *    （findings §2.2），伪造一个「已保存登录态」的承诺比不支持更糟；
+ *  - `bcdp_drag`：无真视口，拖拽的手势序列没有可验证的落点；
+ *  - `bcdp_cdp`：原样透传原始 CDP 帧会绕过本通道的单连接语义；
+ *  - `bcdp_jev_*`：需评审 Key，与通道无关。
+ *
+ * 与 `src/obscura/tools.ts` 的 `OBSCURA_SUPPORTED` 必须保持同向（测试断言两者相等）。
+ */
+const OBSCURA_TOOLS = [
+  'bcdp_status',
+  'bcdp_help',
+  'bcdp_doctor',
+  'bcdp_space',
+  'bcdp_navigate',
+  'bcdp_snapshot',
+  'bcdp_page_info',
+  'bcdp_read_element',
+  'bcdp_click',
+  'bcdp_fill',
+  'bcdp_key',
+  'bcdp_hover',
+  'bcdp_select',
+  'bcdp_check',
+  'bcdp_scroll',
+  'bcdp_screenshot',
+  'bcdp_tab',
+  'bcdp_js',
+  'bcdp_http',
+  'bcdp_script',
+  'bcdp_wait',
+] as const
+
+/**
  * 通道 → 工具支持面。`'all'` = 该通道不按 kind 收窄（历史行为，零变化）。
  * 未激活（`none`）同样全开：用户刚装、还没连任何链路时不该被封印。
  */
@@ -58,10 +97,15 @@ export const KIND_TOOL_SUPPORT: Record<BackendKind, ReadonlySet<string> | 'all'>
   lightpanda: 'all',
   none: 'all',
   'tabbit-cli': new Set<string>(TABBIT_CLI_TOOLS),
+  obscura: new Set<string>(OBSCURA_TOOLS),
 }
+
 
 /** tabbit-cli 支持面（只读清单；测试、`bcdp_status`、`bcdp_help` 共用同一真值）。 */
 export const TABBIT_CLI_SUPPORTED: readonly string[] = TABBIT_CLI_TOOLS
+
+/** obscura 支持面（只读清单；与 `src/obscura/tools.ts` 的 OBSCURA_SUPPORTED 同向）。 */
+export const OBSCURA_SUPPORTED: readonly string[] = OBSCURA_TOOLS
 
 /** 该通道能否翻译这个工具。`'all'` 通道恒真。 */
 export const kindSupportsTool = (name: string, kind: BackendKind): boolean => {
@@ -73,7 +117,7 @@ export const kindSupportsTool = (name: string, kind: BackendKind): boolean => {
  * 从激活链路的 `kind` 派生通道类型。
  * 未知 kind 一律按 `'cdp'`（全开）——宁可多给不可误封；缺省/空串 = 未激活。
  */
-const KNOWN_KINDS: readonly BrowserLinkKind[] = ['cdp', 'ego-cli', 'lightpanda', 'tabbit-cli']
+const KNOWN_KINDS: readonly BrowserLinkKind[] = ['cdp', 'ego-cli', 'lightpanda', 'tabbit-cli', 'obscura']
 
 export const backendKindOf = (linkKind: string | null | undefined): BackendKind => {
   if (linkKind === null || linkKind === undefined || linkKind === '') return 'none'

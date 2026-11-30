@@ -22,7 +22,7 @@
  *     and never touch a real clock or network.
  */
 
-import type { BrowserLink, BrowserLinkKind, CdpLink, CdpMode, EgoCliLink, LightpandaLink } from './types.ts'
+import type { BrowserLink, BrowserLinkKind, CdpLink, CdpMode, EgoCliLink, LightpandaLink, ObscuraLink } from './types.ts'
 import { discoverWebSocketUrl, normalizeEndpoint, type CdpErrorCode } from './cdp/endpoint.ts'
 import { engineOf, type EngineId } from './cdp/capabilities.ts'
 import { launchLocalBrowser, localBrowserInfo } from './cdp/launcher.ts'
@@ -75,6 +75,17 @@ export const LP_KIND = 'lightpanda'
 
 /** Default panel label for a lightpanda link. */
 export const LP_LABEL = 'Lightpanda（受管）'
+
+/**
+ * Obscura backend — a managed, headless CDP serve that renders JS (unlike
+ * Lightpanda). Local-only singleton, but with its own executor channel: obscura
+ * scopes browser state PER WEBSOCKET, so it must not ride the endpoint-injection
+ * path (see runtime/obscura-runtime.ts and the findings §2.1 measurement).
+ */
+export const OBSCURA_KIND = 'obscura'
+
+/** Default panel label for an obscura link. */
+export const OBSCURA_LABEL = 'Obscura（受管）'
 
 // Endpoint validation + `/json/version` discovery moved to src/cdp/endpoint.ts
 // (M0.1). Re-exported above; nothing is defined here any more.
@@ -129,6 +140,19 @@ export function coerceLink(raw: unknown): BrowserLink | null {
       servePath,
     }
   }
+  if (rec.kind === OBSCURA_KIND) {
+    return {
+      ...base,
+      kind: OBSCURA_KIND,
+      label: label === '' ? OBSCURA_LABEL : label,
+      servePath: typeof rec.servePath === 'string' ? rec.servePath.trim() : '',
+      storageDir: typeof rec.storageDir === 'string' ? rec.storageDir.trim() : '',
+      // Default ON: stealth is the consistent fingerprint + TLS impersonation
+      // that made the fetch path 3/3 on Baidu (findings §3). Only an explicit
+      // false turns it off.
+      stealth: rec.stealth !== false,
+    }
+  }
   if (rec.kind === TABBIT_CLI_KIND) {
     const cliPath = typeof rec.cliPath === 'string' ? rec.cliPath.trim() : ''
     return {
@@ -160,6 +184,8 @@ export interface SanitizeLinksResult {
   droppedLightpanda: number
   /** Tabbit bridge — extra `tabbit-cli` rows dropped to honour the local-only singleton. */
   droppedTabbitCli: number
+  /** Obscura backend — extra `obscura` rows dropped to honour the local-only singleton. */
+  droppedObscura: number
   /** Entries dropped because they carried no usable identity at all. */
   droppedInvalid: number
 }
@@ -173,16 +199,18 @@ export interface SanitizeLinksResult {
  * rest and counting them for the doctor).
  */
 export function sanitizeLinks(raw: unknown, max: number = MAX_TARGETS): SanitizeLinksResult {
-  if (!Array.isArray(raw)) return { links: [], droppedEgoCli: 0, droppedLightpanda: 0, droppedTabbitCli: 0, droppedInvalid: 0 }
+  if (!Array.isArray(raw)) return { links: [], droppedEgoCli: 0, droppedLightpanda: 0, droppedTabbitCli: 0, droppedObscura: 0, droppedInvalid: 0 }
   const out: BrowserLink[] = []
   const seen = new Set<string>()
   let droppedEgoCli = 0
   let droppedLightpanda = 0
   let droppedTabbitCli = 0
+  let droppedObscura = 0
   let droppedInvalid = 0
   let sawEgoCli = false
   let sawLightpanda = false
   let sawTabbitCli = false
+  let sawObscura = false
   for (const entry of raw) {
     const link = coerceLink(entry)
     if (!link) { droppedInvalid += 1; continue }
@@ -202,12 +230,17 @@ export function sanitizeLinks(raw: unknown, max: number = MAX_TARGETS): Sanitize
       if (sawTabbitCli) { droppedTabbitCli += 1; continue }
       sawTabbitCli = true
     }
+    if (link.kind === OBSCURA_KIND) {
+      // Same local-only singleton rule: one machine, one managed obscura serve.
+      if (sawObscura) { droppedObscura += 1; continue }
+      sawObscura = true
+    }
     if (seen.has(link.id)) link.id = newTargetId()
     seen.add(link.id)
     out.push(link)
     if (out.length >= max) break
   }
-  return { links: out, droppedEgoCli, droppedLightpanda, droppedTabbitCli, droppedInvalid }
+  return { links: out, droppedEgoCli, droppedLightpanda, droppedTabbitCli, droppedObscura, droppedInvalid }
 }
 
 /**
@@ -292,7 +325,7 @@ export function attachMatchesLink(attach: AttachState, link: BrowserLink): boole
 }
 
 /** Why an upsert was refused. Refusals are structured, never silent. */
-export type UpsertRefusalCode = 'ego-cli-already-exists' | 'lightpanda-already-exists' | 'link-limit-reached' | 'unusable-row'
+export type UpsertRefusalCode = 'ego-cli-already-exists' | 'lightpanda-already-exists' | 'tabbit-cli-already-exists' | 'obscura-already-exists' | 'link-limit-reached' | 'unusable-row'
 
 export type UpsertLinkResult =
   | { ok: true; links: BrowserLink[]; link: BrowserLink }
@@ -311,7 +344,7 @@ export function upsertLink(
   // `kind` is taken from the union explicitly: intersecting the two Partial
   // shapes collapses it to `never`, which would make it impossible to add a
   // link at all.
-  patch: Omit<Partial<CdpLink>, 'kind'> & Omit<Partial<EgoCliLink>, 'kind'> & Omit<Partial<LightpandaLink>, 'kind'> & { id?: string; kind?: BrowserLinkKind },
+  patch: Omit<Partial<CdpLink>, 'kind'> & Omit<Partial<EgoCliLink>, 'kind'> & Omit<Partial<LightpandaLink>, 'kind'> & Omit<Partial<ObscuraLink>, 'kind'> & { id?: string; kind?: BrowserLinkKind },
 ): UpsertLinkResult {
   const id = typeof patch.id === 'string' && patch.id !== '' ? patch.id : newTargetId()
   const existing = findLink(links, id)
@@ -334,6 +367,13 @@ export function upsertLink(
         message: 'the Lightpanda link already exists — at most one managed serve is allowed per machine',
       }
     }
+    if (merged.kind === OBSCURA_KIND && links.some((link) => link.kind === OBSCURA_KIND)) {
+      return {
+        ok: false,
+        code: 'obscura-already-exists',
+        message: 'the obscura link already exists — at most one managed serve is allowed per machine',
+      }
+    }
     if (links.length >= MAX_TARGETS) {
       return { ok: false, code: 'link-limit-reached', message: `the sequence is capped at ${MAX_TARGETS} entries` }
     }
@@ -352,6 +392,13 @@ export function upsertLink(
       ok: false,
       code: 'lightpanda-already-exists',
       message: 'the Lightpanda link already exists — at most one managed serve is allowed per machine',
+    }
+  }
+  if (merged.kind === OBSCURA_KIND && links.some((link) => link.kind === OBSCURA_KIND && link.id !== id)) {
+    return {
+      ok: false,
+      code: 'obscura-already-exists',
+      message: 'the obscura link already exists — at most one managed serve is allowed per machine',
     }
   }
   return { ok: true, links: links.map((link) => (link.id === id ? merged : link)), link: merged }
@@ -689,6 +736,8 @@ export interface RefreshInput {
   cliProbeColdStart?: boolean
   /** Lightpanda backend — extra `lightpanda serve` args (config knob), filtered by the launcher. */
   lightpandaArgs?: string
+  /** Obscura backend — extra `obscura serve` args (config knob), filtered by the launcher. */
+  obscuraArgs?: string
   /**
    * Tabbit bridge — how the host answers "is the tabbit CLI usable right now".
    *

@@ -142,7 +142,7 @@ export const Config = z.object({
       probeError: z.string(),
       probeCode: z.string(),
       probeAt: z.number(),
-      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'unknown']),
+      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'obscura', 'unknown']),
     }),
     z.object({
       kind: z.string(),
@@ -157,7 +157,7 @@ export const Config = z.object({
       probeError: z.string(),
       probeCode: z.string(),
       probeAt: z.number(),
-      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'unknown']),
+      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'obscura', 'unknown']),
     }),
     z.object({
       kind: z.string(),
@@ -171,7 +171,25 @@ export const Config = z.object({
       probeError: z.string(),
       probeCode: z.string(),
       probeAt: z.number(),
-      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'unknown']),
+      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'obscura', 'unknown']),
+    }),
+    // Obscura backend — a managed serve with its own profile + stealth knobs, so
+    // it gets its own row shape rather than reusing the Lightpanda one.
+    z.object({
+      kind: z.string(),
+      id: z.string(),
+      label: z.string(),
+      servePath: z.string(),
+      storageDir: z.string(),
+      stealth: z.boolean(),
+      enabled: z.boolean(),
+      note: z.string(),
+      probeStatus: z.union(['unknown', 'ok', 'error']),
+      probeLatencyMs: z.number(),
+      probeError: z.string(),
+      probeCode: z.string(),
+      probeAt: z.number(),
+      probeEngine: z.union(['chrome', 'lightpanda', 'tabbit', 'obscura', 'unknown']),
     }),
   ])).description('Ordered connection sequence: CDP endpoints and (at most one) local ego CLI link. The ACTIVATED entry receives every bcdp_* call; if the activation points at a disabled or removed entry, the FIRST enabled link in this order takes over (logged and shown by bcdp_doctor). Order IS the priority order.').volatile(),
   activeTargetId: z.string().description('Id of the activated entry in links. Empty = nothing activated (no silent adoption). A disabled/removed entry here falls back to the first enabled link in order.').volatile(),
@@ -225,6 +243,7 @@ export const Config = z.object({
   localUserDataDir: z.string().description('Profile dir for the locally launched browser. Empty = managed dir; never point at your daily Chrome profile.'),
   // ── Lightpanda backend: managed-serve knob (the row carries its own path) ──
   lightpandaArgs: z.string().description('Extra args appended to a managed `lightpanda serve` argv. --host/--port are managed and cannot be overridden.').volatile(),
+  obscuraArgs: z.string().description('Extra args appended to a managed `obscura serve` argv. --host/--port/--workers/--ready-file are managed and cannot be overridden.').volatile(),
   // Deprecated read-compatible keys. The settings UI only writes canonical keys.
   castFpsCap: z.number().min(0).max(60).step(1),
   screencastQuality: z.number().min(1).max(100).step(1),
@@ -574,6 +593,7 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     localLaunchPolicy: oneOf(config.localLaunchPolicy, ['eager', 'on-demand', 'manual'], 'on-demand'),
     localUserDataDir: typeof config.localUserDataDir === 'string' ? config.localUserDataDir : '',
     lightpandaArgs: trimmed(config.lightpandaArgs),
+    obscuraArgs: trimmed(config.obscuraArgs),
     remoteEnabled: config.remoteEnabled === undefined ? true : Boolean(config.remoteEnabled),
     // 安全闸门，默认禁用：只有显式 true（布尔或字符串形式）才打开。不用宽
     // Boolean() 转换 —— 手改 YAML 写出的 'false' / 0 必须仍然是关，否则一个
@@ -636,6 +656,9 @@ export function normalizeProbeState<T extends LinkBase>(link: T): T {
     probeAt: typeof link.probeAt === 'number' && Number.isFinite(link.probeAt) ? link.probeAt : 0,
     // Lightpanda backend: rows written before recognition carry no engine —
     // converge to 'unknown' (= full capabilities) instead of null-check ladders.
-    probeEngine: link.probeEngine === 'chrome' || link.probeEngine === 'lightpanda' || link.probeEngine === 'tabbit' ? link.probeEngine : 'unknown',
+    probeEngine:
+      link.probeEngine === 'chrome' || link.probeEngine === 'lightpanda' || link.probeEngine === 'tabbit' || link.probeEngine === 'obscura'
+        ? link.probeEngine
+        : 'unknown',
   }
 }

@@ -168,6 +168,7 @@ dshx list                                                # 应显示：[on] dsh-
 | **本机 ego CLI** | 由本机 ego CLI **自己**驱动它本机的 ego 浏览器——**不注入任何端点** | **仅限本机，全局至多一条** |
 | **本机 Tabbit CLI** | 由本机 `tabbit-cli` 驱动它本机的 Tabbit 浏览器（`tabbit-cli nodejs` 执行 Playwright 片段）——**不走插件的裸 CDP 通道** | **仅限本机，全局至多一条** |
 | **Lightpanda** | 插件托管启动的无头文本渲染引擎（详见下节），对插件而言是一个普通 CDP 端点 | 全局至多一条 |
+| **obscura** | 插件托管启动的无头 **CDP** 引擎（渲染 JS，可用度接近 Chrome），走自己的常驻连接（`exec` 通道）——**不注入端点**（详见下节与 `docs/obscura.md`） | 全局至多一条 |
 
 **为什么需要第二种**：注入用的 `EGO_LINUX_CDP_URL` 是**内置运行时（Linux 线）**的私有契约，macOS 上用 `ego lite` app 附带的那个原生 `ego-browser` **根本不读它**。所以在只有"CDP 端点"这一种类型时，macOS 用户无法用上自己那个已登录的 ego——只能连远端端口，或让内置运行时另起一个 stock Chromium。本机 CLI 类型补的就是这条路。Tabbit 行则是同类需求的另一条：**只有 `tabbit-cli` 能驱 Tabbit 自己的任务生命周期**（CLI 不对外开调试端口），所以插件不做裸 CDP 而是拼 Playwright 片段下发（详见下节「Tabbit 后端」）。
 
@@ -238,6 +239,18 @@ dshx list                                                # 应显示：[on] dsh-
 | `bcdp_auth_flush` | 返回 `degraded: true`——引擎无 `Storage.flushCookies`，cookie 仅随引擎进程存活 |
 
 识别失败的端点（`engine: unknown`）保持**全能力**——误判只应"少给"，不应"错给"。
+
+## obscura 后端（受管无头 CDP，可选通道）
+
+第五类连接通道：原生跨平台无头 CDP 服务器，**渲染 JS**，所以 `bcdp_*` 在它上面的可用度接近 Chrome。设置面板「添加 obscura（受管）」→ 激活即可；二进制只探测不打包（GPL 成分），探测顺序见 `docs/obscura.md`。
+
+三条必须知道的语义：
+
+- **per-websocket 的浏览器状态**：obscura 每条 ws 连接是独立浏览器上下文（换连接 = 换白板浏览器）。所以插件**不注入端点**，而是常驻一条连接（`exec` 通道）——这也是它和 Lightpanda 接法的本质差别。
+- **无窗口 = 无人兜底**：验证码无法人工解决；上传/下载/原生对话框/拖拽/原始 CDP 透传这五类工具在激活 obscura 时被封印并返回明确错误，**绝不回退到 ego 路径**。
+- **cookie 只在 serve 进程重启后**从 `--storage-dir` 恢复，同进程内换连接不共享；观察窗是 activity-driven（页面静止时几乎不出帧，不是卡死）。
+
+完整说明（探测顺序 / 能力矩阵 / `obscuraArgs` / 排查）见 [`docs/obscura.md`](docs/obscura.md)。
 
 ## 工具清单（35 个，前缀 `bcdp_`，完整索引见 `bcdp_help`）
 

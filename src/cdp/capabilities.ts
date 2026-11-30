@@ -15,7 +15,7 @@
  * ever downgrades.
  */
 
-export type EngineId = 'chrome' | 'lightpanda' | 'tabbit' | 'unknown'
+export type EngineId = 'chrome' | 'lightpanda' | 'tabbit' | 'obscura' | 'unknown'
 
 /**
  * Recognize the engine from `/json/version`'s `Browser` field

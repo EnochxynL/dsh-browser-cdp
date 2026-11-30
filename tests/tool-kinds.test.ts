@@ -7,7 +7,7 @@ import {
   kindSupportsTool,
 } from "../src/toolKinds.ts";
 import { TIER_MEMBERS } from "../src/toolTiers.ts";
-import { EGO_CLI_KIND, TABBIT_CLI_KIND, LP_KIND } from "../src/cdp-targets.ts";
+import { EGO_CLI_KIND, OBSCURA_KIND, TABBIT_CLI_KIND, LP_KIND } from "../src/cdp-targets.ts";
 
 /** src/index.ts 里 tryTabbitExecute 实际 case 的工具名（通道能力真值）。 */
 const tabbitCaseNames = async (): Promise<string[]> => {
@@ -25,11 +25,12 @@ const ALL_TIER_TOOLS = Object.values(TIER_MEMBERS).flat();
 describe("kind table coverage", () => {
   it("keys cover every link kind constant", () => {
     const keys = Object.keys(KIND_TOOL_SUPPORT).sort();
-    expect(keys).toEqual(["cdp", "ego-cli", "lightpanda", "none", "tabbit-cli"].sort());
+    expect(keys).toEqual(["cdp", "ego-cli", "lightpanda", "none", "tabbit-cli", "obscura"].sort());
     // 运行期常量与字面量保持一致（本模块刻意不 import cdp-targets）。
     expect(keys).toContain(EGO_CLI_KIND);
     expect(keys).toContain(TABBIT_CLI_KIND);
     expect(keys).toContain(LP_KIND);
+    expect(keys).toContain(OBSCURA_KIND);
   });
 
   it("cdp / ego-cli / lightpanda / none stay 'all' (zero behaviour change)", () => {

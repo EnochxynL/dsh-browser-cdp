@@ -12,7 +12,7 @@ import { createAttachCache, emptyAttachState } from '../src/cdp-targets.ts'
 describe('backend runtime registry', () => {
   it('covers every link kind exactly once', () => {
     const kinds = allRuntimes().map((runtime) => runtime.kind)
-    expect(kinds).toEqual(['cdp', 'ego-cli', 'lightpanda', 'tabbit-cli'])
+    expect(kinds).toEqual(['cdp', 'ego-cli', 'lightpanda', 'tabbit-cli', 'obscura'])
     expect(new Set(kinds).size).toBe(kinds.length)
   })
 
@@ -36,6 +36,12 @@ describe('backend runtime registry', () => {
     // old ladders kept re-deriving as "LP is special".
     expect(byKind.get('lightpanda')).toMatchObject({ localOnly: true, ownsUserBrowser: false, injectsEndpoint: true, usesCdpWorker: true })
     expect(byKind.get('cdp')).toMatchObject({ localOnly: false, ownsUserBrowser: false, injectsEndpoint: true })
+    // obscura owns a managed serve and drives its OWN exec channel, so it must
+    // NEVER inject a wsUrl: obscura scopes browser state per websocket, and the
+    // ego-runtime path would hand every call a blank browser (findings §2.1).
+    expect(byKind.get('obscura')).toMatchObject({ localOnly: true, ownsUserBrowser: false, injectsEndpoint: false, usesCdpWorker: true })
+    expect(byKind.get('obscura')?.channel).toMatchObject({ egoRuntime: false, tabbitInventory: false, frames: 'cdp-worker' })
+    expect(typeof byKind.get('obscura')?.exec).toBe('function')
     // Exactly one kind feeds frames from a CDP worker per CLI poller family, so
     // `isCliCaptureChannel` stays a real discriminator.
     expect(allRuntimes().filter((runtime) => !runtime.usesCdpWorker).map((runtime) => runtime.kind)).toEqual(['ego-cli', 'tabbit-cli'])

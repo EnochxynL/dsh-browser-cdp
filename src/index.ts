@@ -93,6 +93,8 @@ import {
   type TabbitTab,
 } from './cdp/tabbit-cli-link.ts'
 import { TABBIT_CLI_SUPPORTED, backendKindOf } from './toolKinds.ts'
+import { setObscuraExecutor } from './runtime/obscura-runtime.ts'
+import { disposeObscuraSession, executeObscuraTool, obscuraSessionFor } from './obscura/tools.ts'
 import { createReceiptLedger, describeReceipts, chooseTabbitWindow, TABBIT_RECEIPT_QUOTA, TABBIT_RECYCLE_AT } from './cdp/tabbit-receipts.ts'
 import { planRefreshSync, runRefreshSync, type RefreshSyncDeps, type RefreshSyncKind } from './runtime/refresh-sync.ts'
 import { planCloseTasks, CLOSE_SCRATCH_TASK } from './runtime/close-plan.ts'
@@ -1314,6 +1316,8 @@ interface EgoRuntimeConfig {
   readonly cliFramePollEnabled: boolean
   /** Lightpanda backend — extra `lightpanda serve` args for managed `lightpanda` rows. */
   readonly lightpandaArgs: string
+  /** Obscura backend — extra `obscura serve` args for managed `obscura` rows. */
+  readonly obscuraArgs: string
   // ── 阶段 10: JEV/Laya judge (design-jev-pipeline.md) ────────────────────
   //
   // Listed field-by-field rather than as one `JudgeSettings` object, for a
@@ -2092,6 +2096,41 @@ function ctx_logTabbitRecycleHint(task: string, why: string): void {
   process.stderr.write(`[dsh-browser-cdp] tabbit task recycled (${why}): ${task} — receipts ${TABBIT_RECEIPT_QUOTA} budget, ${tabbitReceipts.recycles()} recycle(s)\n`)
 }
 
+/**
+ * The obscura channel's tool dispatcher.
+ *
+ * Only answers when the ACTIVATED link is an obscura row AND its managed serve
+ * has been probed ready: a not-ready serve gets ONE structured error instead of
+ * a spawn attempt per tool call (the probe is the only place allowed to
+ * launch). Returning null here would fall through to the ego path and drive the
+ * user's own browser — that is the exact failure mode this channel exists to
+ * avoid, so every other branch answers explicitly.
+ */
+async function tryObscuraExecute(
+  ctx: EgoContext,
+  cfg: EgoRuntimeConfig,
+  toolName: string,
+  args: Record<string, unknown>,
+  _taskName: string,
+): Promise<unknown | null> {
+  const { effective, attach } = effectiveChannel(cfg)
+  const link = effective?.link ?? null
+  if (link === null || link.kind !== 'obscura') return null
+  if (attach.status !== 'ready' || attach.endpoint === '') {
+    const detail = attach.code !== '' ? `${attach.code}: ${attach.message}` : attach.message
+    return {
+      ok: false,
+      backend: 'obscura',
+      text: `obscura is the activated backend but its managed serve is not ready (${detail === '' ? 'no probe result yet' : detail}). Pull bcdp_status with refresh:true to re-probe, or open bcdp_doctor for the resolved servePath.`,
+    }
+  }
+  const session = obscuraSessionFor(attach.endpoint, attach.wsUrl)
+  return executeObscuraTool(session, toolName, args, {
+    storageDir: link.storageDir,
+    servePath: link.servePath,
+  })
+}
+
 async function tryTabbitExecute(
   ctx: EgoContext,
   cfg: EgoRuntimeConfig,
@@ -2773,6 +2812,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     get remoteEnabled() { return resolveConfig(bridge.source() as RawConfig).remoteEnabled },
     get localUserDataDir() { return resolveConfig(bridge.source() as RawConfig).localUserDataDir },
     get lightpandaArgs() { return resolveConfig(bridge.source() as RawConfig).lightpandaArgs },
+    get obscuraArgs() { return resolveConfig(bridge.source() as RawConfig).obscuraArgs },
     get allowProbeColdStart() { return resolveConfig(bridge.source() as RawConfig).allowProbeColdStart },
     get cliFramePollEnabled() { return resolveConfig(bridge.source() as RawConfig).cliFramePollEnabled },
     // ── 阶段 10: JEV/Laya judge ─────────────────────────────────────────
@@ -2962,6 +3002,9 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // channel implements `exec`, so every call site asks "who owns this link"
   // instead of "is it tabbit?". The body still needs this half's ctx/cfg.
   setTabbitExecutor((req) => tryTabbitExecute(ctx, cfg, req.tool, req.args, req.task))
+  // Same seam, second owner: obscura scopes state per websocket, so it drives its
+  // own session instead of going through the ego runtime (see runtime/obscura-runtime.ts).
+  setObscuraExecutor((req) => tryObscuraExecute(ctx, cfg, req.tool, req.args, req.task))
   registerEgoStatus(ctx, cfg, reg, tierView)
   registerAuthFlush(ctx, cfg, reg)
   registerLoginImport(ctx, cfg, reg)
@@ -3702,6 +3745,8 @@ bridge.onChange(() => tiers.reapply())
           },
           // Lightpanda backend — managed-serve extra args for `lightpanda` rows.
           lightpandaArgs: resolved.lightpandaArgs,
+          // Obscura backend — managed-serve extra args for `obscura` rows.
+          obscuraArgs: resolved.obscuraArgs,
           // R7 — the local ego CLI link probes through the host subprocess
           // service, and gets our bundled harness only when it opts in.
           cliIo: createSubprocessCliIo(ctx.subprocess),
@@ -3758,6 +3803,10 @@ bridge.onChange(() => tiers.reapply())
     // The executor closes over THIS mount's ctx/cfg; leaving it registered would
     // let a later dispatch run against a disposed context.
     setTabbitExecutor(null)
+    setObscuraExecutor(null)
+    // The obscura socket belongs to THIS mount: leaving it open would keep a
+    // connection (and its target table) alive inside a disposed context.
+    void disposeObscuraSession().catch(() => null)
     triggerCdpRef = undefined
     defaultAttachCache.reset()
     // A target id is a runtime handle: it must not survive the mount that owned

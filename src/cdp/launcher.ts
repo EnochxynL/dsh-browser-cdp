@@ -21,7 +21,7 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // ── injectable IO ───────────────────────────────────────────────────────────
@@ -278,7 +278,7 @@ export function buildLaunchArgs(options: {
 
 // ── Lightpanda serve engine (managed, per-OS) ───────────────────────────────
 
-export type LaunchEngine = 'chrome' | 'lightpanda'
+export type LaunchEngine = 'chrome' | 'lightpanda' | 'obscura'
 
 /** Flags the user must never smuggle into a managed `lightpanda serve`. */
 const LP_BLOCKED_ARGS = ['--host', '--port', '--address']
@@ -357,6 +357,100 @@ export function lightpandaSpawnEnv(platform: string): Record<string, string> {
   return env
 }
 
+// ── Obscura serve engine (managed, native on every platform) ────────────────
+
+/**
+ * Flags the user must never smuggle into a managed `obscura serve`.
+ *
+ * These are the flags the plugin OWNS: the port/address are how it finds the
+ * serve again, `--workers` is what makes the singleton semantics true (more
+ * than one worker means more than one browser context, and every one of them
+ * would be invisible to a reconnect — see findings §2.1), and `--ready-file` is
+ * the launch receipt the readiness poll reads.
+ */
+export const OBSCURA_BLOCKED_ARGS = ['--host', '--port', '--address', '--workers', '--ready-file'] as const
+
+/**
+ * Obscura discovery. Explicit path wins (the user owns the binary — it is NOT
+ * bundled: the build carries GPL fragments, see findings §1); otherwise the
+ * documented Windows install roots, then a bare PATH name. The bare name is
+ * deliberate: `existsSync` cannot resolve PATH, and the readiness gate is the
+ * real check.
+ */
+export function discoverObscuraBinary(explicit: string, platform: string, exists: (path: string) => boolean): string {
+  if (explicit !== '') return explicit
+  const home = homedir()
+  const candidates: string[] =
+    platform === 'win32'
+      ? [
+          'C:/Program Files/opt/obscura-x86_64-windows-stealth/obscura.exe',
+          join(process.env.LOCALAPPDATA ?? '', 'obscura', 'obscura.exe'),
+          join(home, '.dsh', 'cache', 'dsh-browser-cdp', 'bin', 'obscura.exe'),
+        ]
+      : [
+          '/usr/local/bin/obscura',
+          '/usr/bin/obscura',
+          join(home, '.local', 'bin', 'obscura'),
+          join(home, '.dsh', 'cache', 'dsh-browser-cdp', 'bin', 'obscura'),
+        ]
+  for (const candidate of candidates) {
+    if (candidate !== '' && exists(candidate)) return candidate
+  }
+  return 'obscura'
+}
+
+/**
+ * Assemble `obscura serve` argv + the user's extra args.
+ *
+ * Managed flags are stripped together with their VALUE (`--port 9223` must not
+ * leave a stray `9223` behind), the same rule `buildServeArgs` applies to
+ * Lightpanda.
+ *
+ * `--allow-private-network` is ALWAYS passed: obscura blocks loopback and
+ * RFC1918 by default (SSRF hardening), which would make every local test page
+ * and every localhost dev server unreachable through the plugin (findings R7).
+ */
+export function buildObscuraServeArgs(options: {
+  port: number
+  stealth?: boolean
+  storageDir: string
+  readyFile?: string
+  extra?: string
+}): string[] {
+  const userArgs: string[] = []
+  let skipNext = false
+  for (const arg of (options.extra ?? '').split(/\s+/).map((token) => token.trim())) {
+    if (arg === '') continue
+    if (skipNext) { skipNext = false; continue }
+    const blocked = OBSCURA_BLOCKED_ARGS.find((b) => arg === b || arg.startsWith(`${b}=`))
+    if (blocked !== undefined) {
+      if (arg === blocked) skipNext = true
+      continue
+    }
+    userArgs.push(arg)
+  }
+  return [
+    'serve',
+    '--host', '127.0.0.1',
+    '--port', String(options.port),
+    // ONE worker: the singleton contract (findings R11). Every connection that
+    // owns its own V8 isolate would otherwise be a different browser.
+    '--workers', '1',
+    // Default is BLOCKED for loopback / RFC1918 (findings R7) — a managed dev
+    // serve that cannot reach 127.0.0.1:3000 is useless to this plugin.
+    '--allow-private-network',
+    ...(options.stealth === false ? [] : ['--stealth']),
+    '--storage-dir', options.storageDir,
+    ...(options.readyFile === undefined || options.readyFile === '' ? [] : ['--ready-file', options.readyFile]),
+    ...userArgs,
+  ]
+}
+
+/** Default profile dir for a managed obscura serve (never a user profile). */
+export function defaultObscuraStorageDir(): string {
+  return join(homedir(), '.dsh', 'cache', 'dsh-browser-cdp', 'obscura-profile')
+}
+
 // ── registry (T2.13 singleton) ──────────────────────────────────────────────
 
 export interface LauncherRecord {
@@ -367,6 +461,8 @@ export interface LauncherRecord {
   startedAt: number
   /** Lightpanda backend — which engine this record owns. Absent on pre-Lightpanda rows = 'chrome'. */
   engine?: LaunchEngine
+  /** Obscura backend — cookie/profile dir the managed serve was started with. */
+  storageDir?: string
 }
 
 export function defaultLauncherStatePath(): string {
@@ -389,7 +485,10 @@ function readRecord(path: string, io: ReturnType<typeof defaultIo>): LauncherRec
       userDataDir: typeof parsed.userDataDir === 'string' ? parsed.userDataDir : '',
       endpoint: typeof parsed.endpoint === 'string' ? parsed.endpoint : '',
       startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
-      engine: parsed.engine === 'lightpanda' ? 'lightpanda' : 'chrome',
+      engine: parsed.engine === 'lightpanda' ? 'lightpanda' : parsed.engine === 'obscura' ? 'obscura' : 'chrome',
+      // Obscura backend — the managed serve's own identity, so the doctor can
+      // report pid/port/profile without re-reading anything else.
+      ...(parsed.engine === 'obscura' && typeof parsed.storageDir === 'string' ? { storageDir: parsed.storageDir } : {}),
     }
   } catch {
     return null
@@ -561,6 +660,100 @@ export async function launchLocalBrowser(
     engine,
   } satisfies LauncherRecord & { headless: boolean }, null, 2))
   return { ok: true, reused: false, endpoint, pid, port }
+}
+
+/** Outcome of `launchObscuraServe` (adds the resolved storage dir to the shared shape). */
+export type ObscuraLaunchOutcome =
+  | { ok: true; reused: boolean; endpoint: string; pid: number; port: number; storageDir: string }
+  | { ok: false; code: 'binary-not-found' | 'launch-exited' | 'not-ready' | 'spawn-failed'; message: string }
+
+/**
+ * Launch (or reuse) the managed `obscura serve`.
+ *
+ * Deliberately the same shape as the Lightpanda branch of `launchLocalBrowser`
+ * — one registry file, one singleton slot, readiness = `/json/version` answers
+ * — because the differences that matter (wiring the tools, not the launch) live
+ * in the executor channel, not here.
+ *
+ * Two obscura-specific facts are encoded here:
+ *   - `--storage-dir` is always passed: without it cookies are lost on EVERY
+ *     restart (findings §2.2 / R12), while with it they survive cross-process
+ *     (which is the only persistence the engine offers).
+ *   - `--ready-file` uses a NATIVE Windows path. `/tmp/...` fails with
+ *     `os error 3` on win32 (the ready-file write is a plain filesystem write).
+ */
+export async function launchObscuraServe(
+  options: {
+    servePath?: string
+    storageDir?: string
+    stealth?: boolean
+    extraArgs?: string
+    statePath?: string
+    timeoutMs?: number
+    platform?: string
+  },
+  io?: LaunchIo,
+): Promise<ObscuraLaunchOutcome> {
+  const ioImpl = { ...defaultIo(), ...(io ?? {}) }
+  const now = ioImpl.now
+  const sleep = ioImpl.sleep
+  const statePath = options.statePath ?? defaultLauncherStatePath()
+  const platform = options.platform ?? process.platform
+
+  const record = readRecord(statePath, ioImpl)
+  if (record && record.engine !== 'obscura' && ioImpl.isAlive(record.pid)) {
+    // Singleton exclusivity: a live chrome/lightpanda instance loses the slot.
+    ioImpl.killTree(record.pid)
+    ioImpl.removeFile(statePath)
+  }
+  const live = readRecord(statePath, ioImpl)
+  if (live && live.engine === 'obscura' && ioImpl.isAlive(live.pid) && (await ioImpl.fetchVersion(`http://127.0.0.1:${live.port}/json/version`)).ok) {
+    return { ok: true, reused: true, endpoint: live.endpoint, pid: live.pid, port: live.port, storageDir: live.storageDir ?? options.storageDir ?? defaultObscuraStorageDir() }
+  }
+
+  const bin = discoverObscuraBinary(options.servePath ?? '', platform, ioImpl.exists)
+  if (bin === '') {
+    return { ok: false, code: 'binary-not-found', message: 'no obscura binary found. Install obscura and set servePath on the obscura link.' }
+  }
+  const storageDir = options.storageDir !== undefined && options.storageDir !== '' ? options.storageDir : defaultObscuraStorageDir()
+  try { mkdirSync(storageDir, { recursive: true }) } catch { /* the serve will report it */ }
+
+  const port = await ioImpl.makePort()
+  const readyFile = join(tmpdir(), `dsh-browser-cdp-obscura-ready-${port}.json`)
+  const args = buildObscuraServeArgs({ port, stealth: options.stealth, storageDir, readyFile, extra: options.extraArgs })
+  ioImpl.removeFile(readyFile)
+
+  let pid = 0
+  try {
+    pid = ioImpl.spawn(bin, args).pid
+  } catch (error) {
+    return { ok: false, code: 'spawn-failed', message: String((error as Error).message ?? error) }
+  }
+  if (!pid) return { ok: false, code: 'spawn-failed', message: 'spawn returned no pid' }
+
+  const endpoint = `http://127.0.0.1:${port}`
+  const deadline = now() + (options.timeoutMs ?? 20000)
+  let spawnPidGone = false
+  for (;;) {
+    let versionOk = false
+    try { versionOk = (await ioImpl.fetchVersion(`${endpoint}/json/version`)).ok } catch { /* not up yet */ }
+    if (versionOk) break
+    if (!ioImpl.isAlive(pid)) spawnPidGone = true
+    if (now() >= deadline) {
+      if (spawnPidGone) {
+        return { ok: false, code: 'launch-exited', message: `obscura exited before opening the debugging port (pid ${pid}) — check that ${bin} runs by hand ('obscura serve --help')` }
+      }
+      ioImpl.killTree(pid)
+      ioImpl.removeFile(statePath)
+      return { ok: false, code: 'not-ready', message: `obscura did not answer ${endpoint}/json/version within the readiness window` }
+    }
+    await sleep(250)
+  }
+
+  ioImpl.writeFile(statePath, JSON.stringify({
+    pid, port, userDataDir: storageDir, endpoint, startedAt: now(), engine: 'obscura', storageDir,
+  } satisfies LauncherRecord, null, 2))
+  return { ok: true, reused: false, endpoint, pid, port, storageDir }
 }
 
 /**
