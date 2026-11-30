@@ -24,12 +24,12 @@ interface FakeOpts {
 
 function makeFakeCdp(opts: FakeOpts = {}) {
   const handlers = new Map<string, (params: unknown, sessionId?: string) => void>()
-  const calls: Array<{ method: string; sessionId?: string }> = []
+  const calls: Array<{ method: string; sessionId?: string; params?: unknown }> = []
   const client = {
     calls,
     closeTargetCount: 0,
     call: async (method: string, params: unknown, sessionId?: string) => {
-      calls.push({ method, sessionId })
+      calls.push({ method, sessionId, params })
       if (method === 'Target.createTarget') return { targetId: 'T1' }
       if (method === 'Target.attachToTarget') return { sessionId: 'S1' }
       if (method === 'Page.navigate') {
@@ -247,5 +247,45 @@ describe('humanCheck probe (1.17.0)', () => {
       expect(res.html).toContain('legacy')
       expect(res.humanCheck).toEqual({ detected: false, kind: null })
     }
+  })
+})
+
+describe('headers whitelist (1.17.0)', () => {
+  it('whitelisted headers reach Network.setExtraHTTPHeaders', async () => {
+    const fake = makeFakeCdp()
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/h', headers: { referer: 'https://www.baidu.com/', 'User-Agent': 'TestUA/1.0' } })
+    expect(res.ok).toBe(true)
+    const set = fake.calls.find((c) => c.method === 'Network.setExtraHTTPHeaders')
+    expect(set).toBeDefined()
+    expect((set as unknown as { params: { headers: Record<string, string> } }).params.headers).toEqual({ referer: 'https://www.baidu.com/', 'User-Agent': 'TestUA/1.0' })
+  })
+
+  it('non-whitelisted keys are silently dropped', async () => {
+    const fake = makeFakeCdp()
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/h', headers: { 'x-custom': 'nope', 'x-forwarded-for': '1.2.3.4' } })
+    expect(res.ok).toBe(true)
+    expect(fake.calls.find((c) => c.method === 'Network.setExtraHTTPHeaders')).toBeUndefined()
+  })
+
+  it('cookie key is refused outright with bad-request, before anything runs', async () => {
+    const fake = makeFakeCdp()
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/h', headers: { cookie: 'BDUSS=steal' } })
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.error.code).toBe('bad-request')
+      expect(res.error.message).toContain('cookie')
+    }
+    // nothing was created: refusal happens before target creation
+    expect(fake.calls.find((c) => c.method === 'Target.createTarget')).toBeUndefined()
+  })
+
+  it('no headers passed → no setExtraHTTPHeaders call', async () => {
+    const fake = makeFakeCdp()
+    const svc = serviceWith(fake)
+    await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/h' })
+    expect(fake.calls.find((c) => c.method === 'Network.setExtraHTTPHeaders')).toBeUndefined()
   })
 })

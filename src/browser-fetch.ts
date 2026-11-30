@@ -42,6 +42,13 @@ export interface FetchRenderedRequest {
   maxBytes?: number
   /** Navigation+wait budget. Clamped to [1000, 60000]. */
   timeoutMs?: number
+  /**
+   * 1.17.0: optional extra request headers. Whitelist only — anything outside
+   * {referer, user-agent, accept-language} is silently dropped; a `cookie`
+   * key is rejected outright (bad-request) so the transport can never be
+   * used to smuggle login-state across profiles.
+   */
+  headers?: Record<string, string>
 }
 
 export interface FetchRenderedOk {
@@ -218,6 +225,11 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       await client.call('Page.enable', {}, sessionId, 5000)
       await client.call('Network.enable', {}, sessionId, 5000)
 
+      // 1.17.0: pre-validated headers reach the target here.
+      if (req.headers && Object.keys(req.headers).length > 0) {
+        await client.call('Network.setExtraHTTPHeaders', { headers: req.headers }, sessionId, 5000)
+      }
+
       let statusCode: number | null = null
       let docUrl: string | null = null
       const offResponse = client.on('Network.responseReceived', (params, sid) => {
@@ -294,6 +306,15 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       if (blocked !== '') return err('blocked-target', blocked)
       const byteCap = Math.min(Math.max(Number(req.maxBytes) || DEFAULT_MAX_BYTES, 1024), MAX_BYTES_LIMIT)
       const budgetMs = Math.min(Math.max(Number(req.timeoutMs) || DEFAULT_TIMEOUT_MS, 1000), 60000)
+
+      // 1.17.0: whitelist extra headers. cookie is refused HERE — before any
+      // endpoint resolve / target creation — so nothing can leak into the
+      // shared login context even on a half-open connection.
+      const headerWhitelist = ['referer', 'user-agent', 'accept-language']
+      for (const key of Object.keys(req.headers ?? {})) {
+        if (key.toLowerCase() === 'cookie') return err('bad-request', 'headers.cookie is refused: the transport never writes login-state')
+        if (!headerWhitelist.includes(key.toLowerCase())) delete (req.headers as Record<string, string>)[key]
+      }
 
       // Resolve + connect fresh every call; one endpoint-refresh retry when the
       // first attempt failed at connection level (browser restart, R6).

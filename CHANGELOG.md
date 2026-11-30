@@ -10,6 +10,16 @@
 
 # Changelog
 
+## 1.17.0-rc.2 (2026-11-30)
+
+**browser-fetch headers 白名单（缺陷 #4：请求特征裸奔的最小口子）。**
+
+- `FetchRenderedRequest` 增可选 `headers?: Record<string,string>`。
+- 白名单：referer / user-agent / accept-language；其余键静默丢弃。
+- `cookie` 键**整体拒绝**（bad-request），且发生在端点解析/target 创建之前——transport 永远不写登录态。
+- 非 cookie 校验在 fetchOnce 内 attach 后 `Network.setExtraHTTPHeaders` 下发；不传不下发。
+- 测试 +4（白名单达卡/丢弃/cookie 拒/不传不下发），全量 1486 passed。
+
 ## 1.17.0-rc.1 (2026-11-30)
 
 **browser-fetch humanCheck 上浮（缺陷 #2，配合 #1 验证码可介入的第一半）。**
