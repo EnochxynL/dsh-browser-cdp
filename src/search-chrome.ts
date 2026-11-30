@@ -124,7 +124,7 @@ export function profileDirFor(stateDir: string | undefined, key: ChromeSlotKey):
 }
 
 /** 从已落盘/在内存的槽反推 stateDir（`<dir>/search-profile-<key>` 的父目录）。 */
-function stateDirOf(slot: Slot): string | undefined {
+function stateDirOf(slot: { record: Record }): string | undefined {
   return slot.record.profileDir === '' ? undefined : path.dirname(slot.record.profileDir)
 }
 
@@ -384,6 +384,102 @@ export async function shutdownQuickSearchChrome(
   const key = slotKey ?? DEFAULT_SLOT_KEY
   const slot = slots.get(key)
   await shutdownSlot(stateDir ?? (slot ? stateDirOf(slot) : undefined), key)
+}
+
+/** 有头接管的结果（`ok:false` 永不抛，调用方只需看 reason）。 */
+export interface QuickSearchEscalation {
+  ok: boolean
+  pid?: number
+  port?: number
+  /** 升级后的 profile 目录 —— 必须与升级前**逐字符相同**（登录态/验证码 cookie 都在这）。 */
+  profileDir?: string
+  /** 该槽本来就在有头态，本次没重起（幂等）。 */
+  reused?: boolean
+  /** `ok:false` 的机器可读原因：`slot-not-running` / `escalate-failed: …`。 */
+  reason?: string
+}
+
+/** 等某个 pid 真的消失。Windows 上 `kill` 是异步的，立刻重起会撞 profile 锁。 */
+async function waitForPidGone(pid: number, timeoutMs = 5_000): Promise<boolean> {
+  if (pid <= 0) return true
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isAlive(pid)) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return !isAlive(pid)
+}
+
+/**
+ * 清掉 Chrome 在 profile 里留下的**单实例锁**。
+ *
+ * 强杀（Windows 的 TerminateProcess 不给进程清理机会）会留下 `Singleton*` 三件套，
+ * 新实例看到就认为「profile 已被占用」直接退出——表现为升级后一个窗口都不出现。
+ * 只删这三样，profile 的其余内容（含 cookie）一个字都不动。
+ */
+async function clearProfileLocks(profileDir: string): Promise<void> {
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    try { await fsp.rm(path.join(profileDir, name), { force: true }) } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 把某个槽从无头切成有头（Phase 1B 的接管通道）。
+ *
+ * 用途：无头实例撞上人机验证（bot wall）时，同一个 profile 换成可见窗口重起，
+ * 让人工点一下复选框——无头是根本过不去的，不是重试能解决的事。
+ *
+ * 三条硬约束：
+ *  1. **不删 profile**：只 kill 进程，profile 目录连同它已经攒下的 cookie 全部保留；
+ *  2. **同一个 profile 路径**：`profileDirFor(stateDir, key)` 是确定性的，重起前后必须相等；
+ *  3. **不抛**：槽不存在/起不来都返回 `{ok:false, reason}`，调用方（ensure 的错误分支）不该被二次异常打断。
+ *
+ * 顺带处理两个真机坑：kill 是异步的（先等 pid 真消失，否则新实例抢不到 profile 锁）、
+ * 强杀会留下 `Singleton*` 锁文件（重起前清掉，见 `clearProfileLocks`）。
+ */
+export async function escalateQuickSearchChromeToHeaded(
+  stateDir?: string,
+  slotKey?: ChromeSlotKey,
+  options: { keepAliveMs?: number; chromePath?: string; timeoutMs?: number } = {},
+): Promise<QuickSearchEscalation> {
+  const key = slotKey ?? DEFAULT_SLOT_KEY
+  const entry = slots.get(key)
+  const rec = entry?.record ?? (await readRecord(statePathFor(stateDir, key)))
+  // 槽不存在（内存没有、磁盘也没有）→ 没有「升级」可言，交回调用方
+  if (!rec) return { ok: false, reason: 'slot-not-running' }
+  // 磁盘记录而已、且那个 pid 早就不在了 → 同上
+  if (!entry && rec.pid > 0 && !isAlive(rec.pid)) return { ok: false, reason: 'slot-not-running' }
+
+  // 已经是有头态：幂等返回，不做无谓重起（重起会丢掉当前页面）
+  if (entry && !entry.headless) {
+    return { ok: true, pid: rec.pid, port: rec.port, profileDir: rec.profileDir, reused: true }
+  }
+
+  const proxy = (entry?.proxy ?? rec.proxy ?? '').trim()
+  const dir = stateDir ?? stateDirOf({ record: rec })
+  // 记下升级前的 profile：下面要断言重起后一字不差
+  const profileBefore = rec.profileDir !== '' ? rec.profileDir : profileDirFor(dir, key)
+
+  // ① 只杀进程，不碰 profile
+  await shutdownSlot(dir, key)
+  await waitForPidGone(rec.pid, options.timeoutMs)
+  await clearProfileLocks(profileBefore)
+
+  // ② 同 profile、有头重起
+  try {
+    const endpoint = await ensureQuickSearchChrome({
+      stateDir: dir,
+      slotKey: key,
+      proxy,
+      headless: false,
+      reuse: false,
+      keepAliveMs: options.keepAliveMs,
+      chromePath: options.chromePath,
+    })
+    return { ok: true, pid: endpoint.pid, port: endpoint.port, profileDir: endpoint.profileDir, reused: false }
+  } catch (error) {
+    return { ok: false, reason: `escalate-failed: ${(error as Error)?.message ?? String(error)}` }
+  }
 }
 
 /**
