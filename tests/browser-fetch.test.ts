@@ -18,6 +18,8 @@ interface FakeOpts {
   neverLoad?: boolean
   status?: number | null
   onNavigate?: () => void
+  /** 1.17.0: humanCheck payload returned by the probe expression. */
+  hc?: { detected: boolean; kind: string | null }
 }
 
 function makeFakeCdp(opts: FakeOpts = {}) {
@@ -43,7 +45,10 @@ function makeFakeCdp(opts: FakeOpts = {}) {
       }
       if (method === 'Runtime.evaluate') {
         const p = params as { expression?: string }
-        if (String(p?.expression).includes('outerHTML')) return { result: { value: opts.html ?? '<html><body>rendered</body></html>' } }
+        if (String(p?.expression).includes('outerHTML')) {
+          // 1.17.0 expression returns {html, hc}; fall back to bare string for older shapes
+          return { result: { value: { html: opts.html ?? '<html><body>rendered</body></html>', hc: opts.hc ?? { detected: false, kind: null } } } }
+        }
         return { result: { value: '' } }
       }
       if (method === 'Target.closeTarget') {
@@ -190,6 +195,57 @@ describe('byte budget', () => {
       const c = clipUtf8(s, cap)
       expect(Buffer.byteLength(c, 'utf8')).toBeLessThanOrEqual(cap)
       expect(c).toBe(String.fromCodePoint(...Array.from(c).map((ch) => ch.codePointAt(0)!)))
+    }
+  })
+})
+
+describe('humanCheck probe (1.17.0)', () => {
+  it('flags a captcha wall page with detected=true and a kind', async () => {
+    const fake = makeFakeCdp({
+      html: '<html><head><title>百度安全验证</title></head><body>wappass</body></html>',
+      hc: { detected: true, kind: 'captcha' },
+    })
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://www.baidu.com/s?wd=x' })
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.humanCheck).toBeDefined()
+      expect(res.humanCheck!.detected).toBe(true)
+      expect(res.humanCheck!.kind).toBe('captcha')
+    }
+  })
+
+  it('returns detected=false on a normal SERP', async () => {
+    const fake = makeFakeCdp({ html: '<html><body><div id="content_left">ok</div></body></html>' })
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://www.baidu.com/s?wd=ok' })
+    expect(res.ok).toBe(true)
+    if (res.ok) expect(res.humanCheck).toEqual({ detected: false, kind: null })
+  })
+
+  it('still fails fast on empty DOM (short-circuit before humanCheck matters)', async () => {
+    const fake = makeFakeCdp({ html: '' })
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/empty' })
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.error.code).toBe('nav-failed')
+  })
+
+  it('legacy bare-string evaluate payload degrades to detected=false, not a crash', async () => {
+    // old transport shape: value is a plain string (defensive against a
+    // downgraded browser side); must not throw and must mark hc unknown-safe
+    const fake = makeFakeCdp({ html: '<html><body>x</body></html>' })
+    const raw = (fake as unknown as { call: (m: string, p: unknown, s?: string) => Promise<unknown> }).call
+    ;(fake as unknown as { call: (m: string, p: unknown, s?: string) => Promise<unknown> }).call = async (m: string, p: unknown, s?: string) => {
+      if (m === 'Runtime.evaluate') return { result: { value: '<html><body>legacy</body></html>' } }
+      return raw(m, p, s)
+    }
+    const svc = serviceWith(fake)
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/legacy' })
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.html).toContain('legacy')
+      expect(res.humanCheck).toEqual({ detected: false, kind: null })
     }
   })
 })

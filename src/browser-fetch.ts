@@ -30,6 +30,7 @@ import { createEndpointResolver, type EndpointIO } from './worker/endpoint-autho
 import { defaultLauncherStatePath } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
 import { CdpClient } from './worker/cdp-client.ts'
+import { HUMAN_CHECK_PROBE } from './captcha.ts'
 
 // ── contract ─────────────────────────────────────────────────────────────────
 
@@ -50,6 +51,13 @@ export interface FetchRenderedOk {
   statusCode: number | null
   html: string
   truncated: boolean
+  /**
+   * 1.17.0: human-verification probe run in the page context right before the
+   * DOM grab. Optional so union-search >= 0.13.0 consumers stay no-op safe.
+   * kind mirrors captcha.ts: recaptcha | hcaptcha | turnstile | cloudflare |
+   * captcha | null.
+   */
+  humanCheck?: { detected: boolean; kind: string | null }
 }
 
 export type BrowserFetchErrorCode =
@@ -240,10 +248,20 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       if (req.waitUntil === 'idle') await sleep(IDLE_SETTLE_MS)
 
       const evaluated = await client.call('Runtime.evaluate', {
-        expression: 'document.documentElement ? document.documentElement.outerHTML : ""',
+        // 1.17.0: single round-trip grabs both the DOM and the humanCheck
+        // probe result — no extra latency vs 1.16.0 (one evaluate, two values).
+        expression: `(() => { const html = document.documentElement ? document.documentElement.outerHTML : ""; let hc = { detected: false, kind: null }; try { hc = ${HUMAN_CHECK_PROBE} } catch {} ; return { html, hc } })()`,
         returnByValue: true,
-      }, sessionId, 10000) as { result?: { value?: unknown } }
-      const html = typeof evaluated?.result?.value === 'string' ? evaluated.result.value : ''
+      }, sessionId, 10000) as { result?: { value?: { html?: unknown; hc?: { detected?: unknown; kind?: unknown } } } }
+      const payload = evaluated?.result?.value
+      // Legacy shape (pre-1.17.0 side or downgraded runtime): bare string.
+      const html = typeof payload?.html === 'string'
+        ? payload.html
+        : typeof payload === 'string' ? payload : ''
+      const humanCheck = {
+        detected: payload?.hc?.detected === true,
+        kind: typeof payload?.hc?.kind === 'string' ? payload.hc.kind : null,
+      }
       if (!html) return err('nav-failed', 'rendered page produced empty DOM')
       const truncated = Buffer.byteLength(html, 'utf8') > byteCap
       return {
@@ -252,6 +270,7 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
         statusCode,
         html: truncated ? clipUtf8(html, byteCap) : html,
         truncated,
+        humanCheck,
       }
     } catch (error) {
       return err('nav-failed', error instanceof Error ? error.message : String(error))

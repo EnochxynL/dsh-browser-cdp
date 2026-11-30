@@ -10,6 +10,16 @@
 
 # Changelog
 
+## 1.17.0-rc.1 (2026-11-30)
+
+**browser-fetch humanCheck 上浮（缺陷 #2，配合 #1 验证码可介入的第一半）。**
+
+- `FetchRenderedOk` 增可选 `humanCheck?: {detected, kind}`（kind: recaptcha|hcaptcha|turnstile|cloudflare|captcha|null）。
+- 探测复用 `captcha.ts` 的 `HUMAN_CHECK_PROBE`，与 outerHTML 同一次 `Runtime.evaluate` 批量往返——零新增延迟。
+- 旧形态（裸字符串 payload）降级为 `{detected:false, kind:null}`，不 crash；字段可选，union-search ≥0.13.0 老 consumer 无感。
+- timeout / 空 DOM 短路，失败路径不探测。
+- 测试 +4（验证码壳/正常页/短路/legacy 形态），全量 1482 passed。
+
 ## 1.16.0-rc.2 (2026-11-29)
 
 **观察窗帧管道静默停摆：自愈 + 陈旧帧诚实标识（实测停摆 66 分钟）。**
