@@ -32,7 +32,7 @@ import { defaultLauncherStatePath } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
 import { CdpClient } from './worker/cdp-client.ts'
 import { HUMAN_CHECK_PROBE } from './captcha.ts'
-import { ensureQuickSearchChrome } from './search-chrome.ts'
+import { ensureQuickSearchChrome, type ChromeSlotKey } from './search-chrome.ts'
 
 // ── contract ─────────────────────────────────────────────────────────────────
 
@@ -74,12 +74,23 @@ export interface FetchRenderedRequest {
    * 默认 false：不主动起进程，只在用户显式要求快速搜索时启用。
    */
   quickSearch?: boolean
-  /** quickSearch 的额外参数（chromePath / chromeArgs / headless / keepAliveMs）。 */
+  /**
+   * quickSearch 的额外参数（chromePath / chromeArgs / headless / keepAliveMs +
+   * 1.20.0 的实例池出口）。
+   *
+   * `slotKey` / `proxy` 由上层（union-search 的 `resolveBrowserEgress`）决定：
+   * 同一个出口的请求复用同一个槽，换出口就换槽——`--proxy-server` 是进程级参数，
+   * 想「这次直连、下次走代理」只能换实例。
+   */
   quickSearchOptions?: {
     chromePath?: string
     chromeArgs?: string
     headless?: boolean
     keepAliveMs?: number
+    /** 池键（`'direct'` / `'proxy'` / `` `engine:${string}` ``）；缺省 `'direct'`。 */
+    slotKey?: ChromeSlotKey
+    /** 该槽的出口代理（`''` = 直连）；换值会在下次取用时杀旧建新。 */
+    proxy?: string
   }
 }
 

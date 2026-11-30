@@ -10,6 +10,29 @@
 
 # Changelog
 
+## 1.20.0-rc.7 (2026-11-30)
+
+**出口从请求一路透传到 Chrome 启动参数 —— Phase 1（实例池）收口。**
+
+### 变更
+
+- `FetchRenderedRequest.quickSearchOptions` 增加 `slotKey?: ChromeSlotKey` 与 `proxy?: string`，
+  经 `ensureQuickSearchChrome` 透传到 `buildLaunchArgs`。上层（union-search 的
+  `resolveBrowserEgress`）决定这次搜索落哪个槽、走哪个出口；`''` = 直连。
+- 这条缝是 Phase 2 的前置条件：没有它，union-search 侧算出 `{slotKey, proxy}` 也无处可去。
+
+### 验证
+
+- 新增 `tests/browser-fetch-egress.test.ts` 2 条，走**整条链路**
+  （`fetchRenderedHtml` → `ensure` → `spawn` 实参），`resolveEndpoint` 强制 null 以进入 quickSearch 分支：
+  - 请求带 `slotKey:'proxy'` + `proxy:'http://127.0.0.1:7890'` → argv 含 `--proxy-server` 与 bypass，
+    `--user-data-dir` 落 `search-profile-proxy`，状态文件 `proxy` 字段同值；
+  - 请求带 `proxy:''` → argv 无 `--proxy-server`，落 `search-profile-direct`，状态文件 `proxy:''`。
+- 全量 `npm test`：**1561 passed / 15 skipped**，零回归。
+
+> **Phase 1 收口**：rc.1–rc.7 = task_1.1–1.9 全部落地（含顺手修掉的 3 个真 bug：
+> 自毁删错目录、spawn 失败无 error 事件、`--proxy-bypass-list` 未拦）。
+
 ## 1.20.0-rc.6 (2026-11-30)
 
 **`ensureQuickSearchChrome` 把 `proxy` / `headless` 真正送进 spawn（Phase 1 的接线）。**
