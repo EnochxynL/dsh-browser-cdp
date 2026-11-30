@@ -39,6 +39,7 @@ import { importLoginCookies, resolveEgoStateDir } from './login-import.ts'
 import { TOOL_ACTION_LABELS, initCastServer, markEgoToolCall, getLastEgoActivity, onEgoActivity, setAttachEndpoint, recycleWorker, getCliPollStatus, getAttachEndpoint, broadcastCliFrames, broadcastCliSpaces, getCliTrackAll, pushFocus, panelWatcherCount, getWatchCounters } from './cast-server.ts'
 import { CliFramePoller, buildFrameScript, FRAME_SENTINEL } from './cast/cli-frame-poller.ts'
 import { BROWSER_FETCH_SERVICE_NAME, createBrowserFetchService } from './browser-fetch.ts'
+import { QUICK_SEARCH_SERVICE_NAME, createQuickSearchService } from './quick-search-service.ts'
 import { buildEgoCloseTabScript, buildEgoListTabsScript, buildEgoNavigateScript, buildEgoSwitchTabScript, buildEgoWindowSizeScript, parsePanelResult, type PanelActionOutcome, type PanelActionRunner } from './cast/panel-actions.ts'
 import { buildEgoAxScript, buildTabbitAxSnippet, composeFallbackReport, parseAxSentinel, type FallbackAxSnapshot } from './cast/fallback-tab-report.ts'
 import type { TabAnchorReport } from './tab-report.ts'
@@ -4248,6 +4249,18 @@ bridge.onChange(() => tiers.reapply())
     }
   } catch (error) {
     ctx.logger?.warn?.(`dsh-browser-cdp: browser-fetch service not provided (${String((error as Error)?.message ?? error)})`)
+  }
+  // quick-search 实例池的宿主面（1.20.0-rc.12 / task_1B.5）：doctor 问状态、面板按钮切有头/收摊。
+  // 与 browser-fetch **分开提供**：抓一页是消费方权限，管进程是运维面，混一起会被顺手杀窗口。
+  // 构造是零成本的（纯装配，不起进程、不读盘），真正的动作都在方法被调用时。
+  try {
+    const quickSearch = createQuickSearchService()
+    const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => () => void }).provide
+    if (typeof provide === 'function') {
+      provide(QUICK_SEARCH_SERVICE_NAME, quickSearch)
+    }
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-browser-cdp: quick-search service not provided (${String((error as Error)?.message ?? error)})`)
   }
   ctx.logger?.info?.(
     `dsh-browser-cdp: mounted (egoBin=${cfg.egoBin}, defaultSpace=${cfg.activeSpace})`,
