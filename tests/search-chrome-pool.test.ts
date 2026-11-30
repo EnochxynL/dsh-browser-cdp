@@ -20,8 +20,10 @@ import {
   profileDirFor,
   quickSearchChromeStatus,
   sanitize,
+  shutdownAllQuickSearchChrome,
   shutdownQuickSearchChrome,
   statePathFor,
+  type ChromeSlotKey,
 } from '../src/search-chrome.ts'
 
 const dirs: string[] = []
@@ -40,8 +42,11 @@ async function fakeAlivePid(): Promise<number> {
 }
 
 afterEach(async () => {
+  // ⚠ 池是**模块级**的：不清干净，上一个用例的槽会带着「还活着的假 CDP 端点」被下一个用例复用，
+  // 测试就变成互相喂假数据（本文件 rc.3 阶段真踩过：新 seed 的 pid 从来没被登记进池）。
+  // 所以每个用例收尾必须 shutdownAll，不能只 shutdown direct。
   for (const dir of dirs.splice(0)) {
-    await shutdownQuickSearchChrome(dir).catch(() => {})
+    await shutdownAllQuickSearchChrome(dir).catch(() => {})
     await rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 })
@@ -78,7 +83,7 @@ async function fakeCdp(): Promise<{ wsUrl: string; port: number }> {
 }
 
 /** 落一条「pid 活着 + 端点应答 + 指定代理」的磁盘记录，用来喂复用分支。 */
-async function seedRecord(dir: string, slot: 'direct' | 'proxy', proxy: string): Promise<{ wsUrl: string; pid: number }> {
+async function seedRecord(dir: string, slot: ChromeSlotKey, proxy: string): Promise<{ wsUrl: string; pid: number }> {
   const { wsUrl, port } = await fakeCdp()
   const pid = await fakeAlivePid()
   const record = {
@@ -97,6 +102,34 @@ const NO_SUCH_CHROME = path.join(tmpdir(), 'qs-pool-no-such-chrome-binary.exe')
 
 /** 重启分支的确定性失败：spawn ENOENT。 */
 const SPAWN_FAILED = /failed to spawn|did not announce|exited before announcing/i
+
+/** pid 是否还活着（EPERM = 存在但无权限，仍算活）。 */
+const isPidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM'
+  }
+}
+
+const sleep = async (ms: number): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+const waitUntil = async (check: () => Promise<boolean>, timeoutMs = 3_000): Promise<void> => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await sleep(25)
+  }
+  throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
+}
+
+/** 等进程真的退出：`process.kill` 只是投递信号，sync 断言会看到还没死的那一拍。 */
+const waitForPidGone = async (pid: number, timeoutMs = 3_000): Promise<void> => {
+  await waitUntil(() => Promise.resolve(!isPidAlive(pid)), timeoutMs)
+}
 
 const fileExists = async (file: string): Promise<boolean> => {
   try {
@@ -228,24 +261,6 @@ describe('shutdownQuickSearchChrome 语义保持（1.18.0 兼容）', () => {
  * 假时钟管不到 fsp 的微任务，测出来的「已关闭」会早一拍。
  */
 describe('按槽空闲计时（task_1.4）', () => {
-  const isPidAlive = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch (error) {
-      return (error as NodeJS.ErrnoException)?.code === 'EPERM'
-    }
-  }
-
-  const waitUntil = async (check: () => Promise<boolean>, timeoutMs = 3_000): Promise<void> => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (await check()) return
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    }
-    throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
-  }
-
   it('两槽不同 keepAlive：先到期的只关自己', async () => {
     const dir = await tempStateDir()
     const direct = await seedRecord(dir, 'direct', '')
@@ -264,9 +279,10 @@ describe('按槽空闲计时（task_1.4）', () => {
     // 直连槽到期自毁；状态文件必须从**这个** stateDir 消失（不是默认目录）
     await waitUntil(async () => !(await fileExists(statePathFor(dir, 'direct'))))
 
-    expect(isPidAlive(direct.pid)).toBe(false)
-    // 代理槽一根汗毛都不能少：文件在、进程在
+    await waitForPidGone(direct.pid)
+    // 代理槽一根汗毛都不能少：文件在、进程在（且过一小会儿也还在，排除「杀得慢」）
     expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(true)
+    await sleep(150)
     expect(isPidAlive(proxy.pid)).toBe(true)
   })
 
@@ -280,5 +296,93 @@ describe('按槽空闲计时（task_1.4）', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(isPidAlive(direct.pid)).toBe(true)
     expect(await fileExists(statePathFor(dir, 'direct'))).toBe(true)
+  })
+})
+
+/**
+ * 1.20.0-rc.3 — task_1.5：按槽关闭 + 全关。
+ *
+ * 关键两条语义：
+ *  - 不带 slotKey 只关 `direct`（1.18.0 兼容：老调用方不该顺手杀掉别的出口）；
+ *  - 全关要能收**磁盘残留**（上一个宿主进程被强杀留下的孤儿 Chrome），但不能凭 pid 硬杀
+ *    —— pid 会被系统回收，先要「端点真的应答」证明那还是我们的 Chrome。
+ */
+describe('按槽关闭 / 全关（task_1.5）', () => {
+  /** 一个确定没人监听的 ws 端点（起个 server 拿端口再关掉）。 */
+  async function deadWsUrl(): Promise<string> {
+    const server = createServer(() => {})
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    return `ws://127.0.0.1:${port}/devtools/browser/dead`
+  }
+
+  it('指定 slotKey 只关该槽，别的槽连进程都不动', async () => {
+    const dir = await tempStateDir()
+    const direct = await seedRecord(dir, 'direct', '')
+    const proxy = await seedRecord(dir, 'proxy', 'http://p.example:9')
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'proxy', proxy: 'http://p.example:9', keepAliveMs: 0 })
+
+    await shutdownQuickSearchChrome(dir, 'proxy')
+
+    expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(false)
+    await waitForPidGone(proxy.pid)
+    expect(await fileExists(statePathFor(dir, 'direct'))).toBe(true)
+    await sleep(150)
+    expect(isPidAlive(direct.pid)).toBe(true)
+  })
+
+  it('不带 slotKey 只关 direct（1.18.0 兼容）', async () => {
+    const dir = await tempStateDir()
+    const direct = await seedRecord(dir, 'direct', '')
+    const proxy = await seedRecord(dir, 'proxy', 'http://p.example:9')
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'proxy', proxy: 'http://p.example:9', keepAliveMs: 0 })
+
+    await shutdownQuickSearchChrome(dir)
+
+    expect(await fileExists(statePathFor(dir, 'direct'))).toBe(false)
+    await waitForPidGone(direct.pid)
+    expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(true)
+    await sleep(150)
+    expect(isPidAlive(proxy.pid)).toBe(true)
+  })
+
+  it('全关：内存里的槽 + 磁盘残留一律收干净', async () => {
+    const dir = await tempStateDir()
+    const direct = await seedRecord(dir, 'direct', '')
+    const proxy = await seedRecord(dir, 'proxy', 'http://p.example:9')
+    // engine:<id> 只落磁盘、从没被 ensure 过 —— 模拟「上一个宿主进程被强杀」
+    const stale = await seedRecord(dir, 'engine:brave-x', 'http://p.example:9')
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'proxy', proxy: 'http://p.example:9', keepAliveMs: 0 })
+
+    await shutdownAllQuickSearchChrome(dir)
+
+    for (const key of ['direct', 'proxy', 'engine:brave-x'] as const) {
+      expect(await fileExists(statePathFor(dir, key))).toBe(false)
+    }
+    for (const pid of [direct.pid, proxy.pid, stale.pid]) await waitForPidGone(pid)
+  })
+
+  it('pid 被回收时的保护：端点不应答 → 只删记录，不杀进程', async () => {
+    const dir = await tempStateDir()
+    const victimPid = await fakeAlivePid() // 「回收后现在属于别的程序」的 pid
+    const record = {
+      pid: victimPid,
+      port: 1,
+      wsUrl: await deadWsUrl(), // 端点不会应答 → 无法证明那还是我们的 Chrome
+      profileDir: profileDirFor(dir, 'proxy'),
+      startedAt: Date.now(),
+      proxy: 'http://p.example:9',
+    }
+    await writeFile(statePathFor(dir, 'proxy'), JSON.stringify(record, null, 2), 'utf8')
+
+    await shutdownAllQuickSearchChrome(dir)
+
+    expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(false)
+    await sleep(200)
+    expect(isPidAlive(victimPid)).toBe(true) // 关键：没有误杀
   })
 })

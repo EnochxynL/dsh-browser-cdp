@@ -320,7 +320,11 @@ function armIdleTimer(slot: Slot, keepAliveMs?: number): void {
   slot.idleTimer.unref?.()
 }
 
-/** 关掉指定槽并清其状态文件。幂等，永不抛。 */
+/**
+ * 关掉指定槽并清其状态文件。幂等，永不抛。
+ *
+ * `stateDir` 缺省时从该槽的 `record.profileDir` 反推（profileDir 一定是 `<stateDir>/search-profile-…`）。
+ */
 async function shutdownSlot(stateDir: string | undefined, key: ChromeSlotKey): Promise<void> {
   const entry = slots.get(key)
   slots.delete(key)
@@ -337,14 +341,63 @@ async function shutdownSlot(stateDir: string | undefined, key: ChromeSlotKey): P
   } catch { /* ignore */ }
 }
 
+/** 列出某目录下所有槽的状态文件（`search-chrome-*.json`）。 */
+async function listSlotStateFiles(stateDir: string): Promise<string[]> {
+  try {
+    const names = await fsp.readdir(stateDir)
+    return names
+      .filter((name) => name.startsWith('search-chrome-') && name.endsWith('.json'))
+      .map((name) => path.join(stateDir, name))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 杀掉**磁盘记录里的**残留实例（上一次进程被杀、内存池已空的情形）。
+ *
+ * 只凭 pid 杀是不够的：pid 会被系统回收，那个号现在可能是用户的编辑器。所以先要求
+ * 「pid 活」+「该记录的 CDP 端点真的应答」两条同时成立 —— 后者是唯一能证明「这个 pid
+ * 现在跑的还是我们那个 Chrome」的手段。证明不了就只删状态文件，不动进程。
+ */
+async function killStaleRecordFromDisk(file: string): Promise<void> {
+  const rec = await readRecord(file)
+  if (rec && rec.pid > 0 && isAlive(rec.pid) && (await endpointAnswers(rec.wsUrl))) {
+    try { process.kill(rec.pid) } catch { /* already gone */ }
+  }
+  try { await fsp.rm(file, { force: true }) } catch { /* ignore */ }
+}
+
 /**
  * 关掉 quick-search Chrome 并清状态。幂等，永不抛。
  *
- * 1.20.0 的池化改造中此函数的**签名与语义保持不变**：不带 slotKey 时只针对
- * `'direct'` 槽（1.18.0 只有这一个槽）。按槽关闭的公开形参在后续 rc 落地。
+ * **兼容语义（1.18.0）**：不带 `slotKey` 时只关 `'direct'` 槽——1.18.0 只有这一个槽，
+ * 老调用方（宿主卸载、smoke 测试）不该因为池化上线而顺手杀掉别的出口。
  */
-export async function shutdownQuickSearchChrome(stateDir?: string): Promise<void> {
-  await shutdownSlot(stateDir, DEFAULT_SLOT_KEY)
+export async function shutdownQuickSearchChrome(
+  stateDir?: string,
+  slotKey?: ChromeSlotKey,
+): Promise<void> {
+  const key = slotKey ?? DEFAULT_SLOT_KEY
+  const slot = slots.get(key)
+  await shutdownSlot(stateDir ?? (slot ? stateDirOf(slot) : undefined), key)
+}
+
+/**
+ * 关掉**所有**槽（插件卸载 / DSH 退出时用）。幂等，永不抛。
+ *
+ * 两遍扫：① 内存里的槽（有 child handle，直接 kill）；② 磁盘上残留的状态文件
+ * （跨进程遗产，或上一个宿主进程被强杀）。第二遍必须过「端点应答」校验，见
+ * `killStaleRecordFromDisk` —— 宁可留一个孤儿 Chrome，也不能误杀 pid 被回收后的无辜进程。
+ */
+export async function shutdownAllQuickSearchChrome(stateDir?: string): Promise<void> {
+  for (const [key, slot] of [...slots.entries()]) {
+    await shutdownSlot(stateDir ?? stateDirOf(slot), key)
+  }
+  const dir = stateDir ?? resolveEgoStateDir()
+  for (const file of await listSlotStateFiles(dir)) {
+    await killStaleRecordFromDisk(file)
+  }
 }
 
 /** 当前是否有 quick-search Chrome 在跑（供 doctor / settings 展示）。 */
