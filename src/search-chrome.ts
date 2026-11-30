@@ -98,6 +98,14 @@ interface Record {
    * 「内存里没有」不能推断成「有头」——接管态是 1B 的一等状态，不能靠猜。
    */
   headless: boolean
+  /**
+   * 接管态下**连续成功**了几次（rc.11 的回落依据，落盘）。
+   *
+   * 有头窗口是「人过验证码」的临时手段，不该变成常态：连续 N 次成功说明验证码
+   * 那关已经过去（或在同一 profile 下 cookie 已放行），可以切回无头继续跑。
+   * 无头实例恒为 0 —— 回落目标已经达成，没什么可计。
+   */
+  successStreak: number
 }
 
 interface Slot {
@@ -160,10 +168,20 @@ async function readRecord(file: string): Promise<Record | null> {
       proxy: typeof j.proxy === 'string' ? j.proxy : '',
       // 同理：1.18.0 没有 headless 字段，而当时的默认是**有头**（要人工过验证码）→ false。
       headless: j.headless === true,
+      // rc.11 新增；老记录没有 → 0（计数从这一次开始攒）。
+      successStreak: typeof j.successStreak === 'number' && j.successStreak > 0 ? j.successStreak : 0,
     }
   } catch {
     return null
   }
+}
+
+/**
+ * 落盘状态记录。**永不抛**：状态文件写失败（磁盘满/权限）不该毁掉这次搜索，
+ * 但内存里的槽仍然是准的（下次读盘时才缺少证据）。
+ */
+async function persistRecord(file: string, record: Record): Promise<void> {
+  try { await fsp.writeFile(file, JSON.stringify(record, null, 2), 'utf8') } catch { /* 见上 */ }
 }
 
 function isAlive(pid: number): boolean {
@@ -321,12 +339,12 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     startedAt: Date.now(),
     proxy,
     headless,
+    // 新起的实例一律从 0 攒：无头不需要计数，接管态从「这一次」开始算成功。
+    successStreak: 0,
   }
   const slot: Slot = { key, record, child, idleTimer: null, headless, proxy }
   slots.set(key, slot)
-  try {
-    await fsp.writeFile(file, JSON.stringify(record, null, 2), 'utf8')
-  } catch { /* 状态文件写失败不该毁掉这次搜索 */ }
+  await persistRecord(file, record)
   armIdleTimer(slot, options.keepAliveMs)
 
   return { ...record, reused: false }
@@ -448,6 +466,42 @@ async function clearProfileLocks(profileDir: string): Promise<void> {
 }
 
 /**
+ * 把某个槽**原地换一种模式重起**（同 profile、同出口，只换 `headless`）。
+ *
+ * 接管（无头 → 有头）与回落（有头 → 无头）是同一件事的两个方向，共用这一条路径：
+ * 杀进程 → 等 pid 真消失 → 清单实例锁 → 同 profile 以目标模式重起。profile 一个字都不删，
+ * 所以已经攒下的 cookie（含人工过验证码后拿到的放行 cookie）跟着过去。
+ *
+ * 永不抛：起不来就 `{ok:false, reason}`，由调用方决定前缀（`escalate-failed:` / `revert-failed:`）。
+ */
+async function respawnSlot(
+  dir: string | undefined,
+  key: ChromeSlotKey,
+  rec: Record,
+  headless: boolean,
+  options: { keepAliveMs?: number; chromePath?: string; timeoutMs?: number },
+  profileBefore = rec.profileDir !== '' ? rec.profileDir : profileDirFor(dir, key),
+): Promise<{ ok: true; pid?: number; port?: number; profileDir?: string } | { ok: false; reason: string }> {
+  await shutdownSlot(dir, key)
+  await waitForPidGone(rec.pid, options.timeoutMs)
+  await clearProfileLocks(profileBefore)
+  try {
+    const endpoint = await ensureQuickSearchChrome({
+      stateDir: dir,
+      slotKey: key,
+      proxy: (rec.proxy ?? '').trim(),
+      headless,
+      reuse: false,
+      ...(options.keepAliveMs !== undefined ? { keepAliveMs: options.keepAliveMs } : {}),
+      ...(options.chromePath !== undefined ? { chromePath: options.chromePath } : {}),
+    })
+    return { ok: true, pid: endpoint.pid, port: endpoint.port, profileDir: endpoint.profileDir }
+  } catch (error) {
+    return { ok: false, reason: (error as Error)?.message ?? String(error) }
+  }
+}
+
+/**
  * 把某个槽从无头切成有头（Phase 1B 的接管通道）。
  *
  * 用途：无头实例撞上人机验证（bot wall）时，同一个 profile 换成可见窗口重起，
@@ -484,26 +538,116 @@ export async function escalateQuickSearchChromeToHeaded(
   // 记下升级前的 profile：下面要断言重起后一字不差
   const profileBefore = rec.profileDir !== '' ? rec.profileDir : profileDirFor(dir, key)
 
-  // ① 只杀进程，不碰 profile
-  await shutdownSlot(dir, key)
-  await waitForPidGone(rec.pid, options.timeoutMs)
-  await clearProfileLocks(profileBefore)
+  // ① 只杀进程，不碰 profile（② 同 profile、有头重起，见 respawnSlot）
+  const restarted = await respawnSlot(dir, key, { ...rec, proxy }, false, options, profileBefore)
+  if (!restarted.ok) return { ok: false, reason: `escalate-failed: ${restarted.reason}` }
+  return { ok: true, pid: restarted.pid, port: restarted.port, profileDir: restarted.profileDir, reused: false }
+}
 
-  // ② 同 profile、有头重起
-  try {
-    const endpoint = await ensureQuickSearchChrome({
-      stateDir: dir,
-      slotKey: key,
-      proxy,
-      headless: false,
-      reuse: false,
-      keepAliveMs: options.keepAliveMs,
-      chromePath: options.chromePath,
-    })
-    return { ok: true, pid: endpoint.pid, port: endpoint.port, profileDir: endpoint.profileDir, reused: false }
-  } catch (error) {
-    return { ok: false, reason: `escalate-failed: ${(error as Error)?.message ?? String(error)}` }
+/**
+ * 回落的结果。`ok:false` 永不抛，调用方只看 `reverted` / `reason`。
+ */
+export interface QuickSearchRevert {
+  ok: boolean
+  /** 本次是否**真的**从有头切回了无头（跑了一次重起）。 */
+  reverted: boolean
+  /** 回落之后（或当前）的连续成功计数；无头实例恒为 0。 */
+  successStreak: number
+  /** 槽现在是不是无头。`ok:false` 意味着一片混乱，按调用方已知状态给。 */
+  headless: boolean
+  pid?: number
+  port?: number
+  /** 回落前后的 profile 目录**逐字符相同**（cookie 都在这）。 */
+  profileDir?: string
+  /** `ok:false` 的机器可读原因：`slot-not-running` / `revert-failed: …`。 */
+  reason?: string
+}
+
+/** 接管后连续成功几次就切回无头。3 次够说明「验证码那关过了」，又不会一直占着窗口。 */
+export const DEFAULT_REVERT_AFTER_SUCCESSES = 3
+
+/**
+ * 把某个槽从有头切回无头（rc.11 的回落通道）。
+ *
+ * 为什么必须有这条路：有头窗口是**人工过验证码**的临时手段，过了就该收摊。
+ * 一直挂着一个可见窗口既费资源，也把自动化指纹暴露在用户桌面上。
+ *
+ * 与 `escalateQuickSearchChromeToHeaded` 严格对称：同 profile、只换模式、不删任何东西；
+ * 已经是无头的槽幂等返回 `{ok:true, reverted:false}`（不重起，免得白丢页面）。
+ *
+ * 另一条回落路径是**空闲自毁**（`armIdleTimer` → `shutdownSlot`）：有头实例闲着没人用，
+ * 计时到点连进程和状态文件一起收掉；下次 `ensure` 按默认（无头）重起，profile 原样保留。
+ * 那条不需要新代码，只需要默认无头（rc.10 已翻）——测试见 `search-chrome-revert.test.ts`。
+ */
+export async function revertQuickSearchChromeToHeadless(
+  stateDir?: string,
+  slotKey?: ChromeSlotKey,
+  options: { keepAliveMs?: number; chromePath?: string; timeoutMs?: number } = {},
+): Promise<QuickSearchRevert> {
+  const key = slotKey ?? DEFAULT_SLOT_KEY
+  const entry = slots.get(key)
+  const rec = entry?.record ?? (await readRecord(statePathFor(stateDir, key)))
+  if (!rec) return { ok: false, reverted: false, successStreak: 0, headless: false, reason: 'slot-not-running' }
+  if (!entry && rec.pid > 0 && !isAlive(rec.pid)) {
+    return { ok: false, reverted: false, successStreak: rec.successStreak, headless: rec.headless, reason: 'slot-not-running' }
   }
+
+  // 已经是无头：幂等，不重起（重起会丢掉当前页面与已攒的 cookie 上下文）
+  if (rec.headless) {
+    return { ok: true, reverted: false, successStreak: 0, headless: true, pid: rec.pid, port: rec.port, profileDir: rec.profileDir }
+  }
+
+  const dir = stateDir ?? stateDirOf({ record: rec })
+  const restarted = await respawnSlot(dir, key, rec, true, options)
+  if (!restarted.ok) {
+    // 回落失败说明有头实例已经没了/起不来无头：如实报，并把计数留着下次接着攒
+    return { ok: false, reverted: false, successStreak: rec.successStreak, headless: false, reason: `revert-failed: ${restarted.reason}` }
+  }
+  return {
+    ok: true,
+    reverted: true,
+    successStreak: 0,
+    headless: true,
+    pid: restarted.pid,
+    port: restarted.port,
+    profileDir: restarted.profileDir,
+  }
+}
+
+/**
+ * 记一次成功（rc.11）：接管态下连续 N 次成功就自动切回无头。
+ *
+ * 由 `browser-fetch` 在每次 quickSearch 抓取成功后调用（唯一调用方 —— 没有调用方的
+ * 导出会被 tsdown 摇掉，rc.8/rc.9 已经踩过这个坑）。
+ *
+ * 无头实例直接返回 0，**不写盘**：回落目标已达成，计数没有意义。
+ * 进程不在（槽没起过 / 已自毁）也直接返回 `slot-not-running`，调用方不必区分。
+ */
+export async function noteQuickSearchSuccess(
+  stateDir?: string,
+  slotKey?: ChromeSlotKey,
+  options: { revertAfter?: number; keepAliveMs?: number; chromePath?: string; timeoutMs?: number } = {},
+): Promise<QuickSearchRevert> {
+  const key = slotKey ?? DEFAULT_SLOT_KEY
+  const entry = slots.get(key)
+  // 落了盘的槽状态目录是确定的；既没有内存槽、也没给 stateDir → 不写盘（永不猜用户的真实路径）
+  const dir = stateDir ?? (entry ? stateDirOf(entry) : undefined)
+  const file = dir === undefined ? null : statePathFor(dir, key)
+  const rec = entry?.record ?? (file === null ? null : await readRecord(file))
+  if (!rec) return { ok: false, reverted: false, successStreak: 0, headless: false, reason: 'slot-not-running' }
+  if (rec.headless) {
+    return { ok: true, reverted: false, successStreak: 0, headless: true, pid: rec.pid, port: rec.port, profileDir: rec.profileDir }
+  }
+
+  const threshold = Math.max(1, Math.floor(options.revertAfter ?? DEFAULT_REVERT_AFTER_SUCCESSES))
+  const streak = (rec.successStreak ?? 0) + 1
+  // 先落盘再决定：回落失败时计数不能丢，否则「每次都是一次成功」永远凑不满 N
+  rec.successStreak = streak
+  if (file !== null) await persistRecord(file, rec)
+  if (streak < threshold) {
+    return { ok: true, reverted: false, successStreak: streak, headless: false, pid: rec.pid, port: rec.port, profileDir: rec.profileDir }
+  }
+  return revertQuickSearchChromeToHeadless(stateDir, key, options)
 }
 
 /**
@@ -543,6 +687,11 @@ export interface QuickSearchSlotStatus {
   /** 该槽当前实例的出口代理（`''` = 直连）。 */
   proxy: string
   headless: boolean
+  /**
+   * 接管态下已连续成功几次 / 还差几次回落到无头（rc.11）。无头或没在跑时为 0。
+   * doctor 想解释「为什么这个窗口还开着」就看它。
+   */
+  successStreak: number
 }
 
 function stateOf(running: boolean, headless: boolean): QuickSearchSlotState {
@@ -573,6 +722,7 @@ export function quickSearchChromeStatus(stateDir?: string): QuickSearchPoolStatu
       profileDir: rec.profileDir,
       proxy: slot.proxy,
       headless: slot.headless,
+      successStreak: slot.headless ? 0 : rec.successStreak,
     })
   }
   return { running: live.length > 0, slots: live }
@@ -602,11 +752,12 @@ export async function quickSearchSlotStatus(
       profileDir: rec.profileDir,
       proxy: entry.proxy,
       headless: entry.headless,
+      successStreak: entry.headless ? 0 : rec.successStreak,
     }
   }
 
   const rec = entry?.record ?? (await readRecord(statePathFor(stateDir, slotKey)))
-  if (!rec) return { key: slotKey, running: false, state: 'stopped', proxy: '', headless: false }
+  if (!rec) return { key: slotKey, running: false, state: 'stopped', proxy: '', headless: false, successStreak: 0 }
 
   // 记录在、进程不在：把它**曾经**的样貌报出来，但 state 必须是 stopped
   return {
@@ -618,5 +769,6 @@ export async function quickSearchSlotStatus(
     profileDir: rec.profileDir,
     proxy: (entry?.proxy ?? rec.proxy ?? ''),
     headless: rec.headless,
+    successStreak: rec.headless ? 0 : rec.successStreak,
   }
 }

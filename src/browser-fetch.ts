@@ -32,7 +32,7 @@ import { defaultLauncherStatePath } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
 import { CdpClient } from './worker/cdp-client.ts'
 import { HUMAN_CHECK_PROBE } from './captcha.ts'
-import { ensureQuickSearchChrome, escalateQuickSearchChromeToHeaded, type ChromeSlotKey } from './search-chrome.ts'
+import { ensureQuickSearchChrome, escalateQuickSearchChromeToHeaded, noteQuickSearchSuccess, type ChromeSlotKey } from './search-chrome.ts'
 
 // ── contract ─────────────────────────────────────────────────────────────────
 
@@ -487,6 +487,18 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
           } else {
             const id = readBrowserIdentity()
             result.runtime = { kind: 'ego-lite', profileDir: id.profileDir, pid: id.pid ?? lastPid, port: lastPort }
+          }
+          // 1.20.0（rc.11）：接管态下连续 N 次成功 → 自动切回无头。有头窗口只是「人过验证码」
+          // 的临时手段，过了就该收摊（省资源，也别把自动化指纹一直挂在用户桌面上）。
+          // 回落属维护性动作：失败只留日志级别的影响，绝不能把这次成功的抓取变成失败。
+          if (req.quickSearch === true) {
+            const qsOpts = req.quickSearchOptions ?? {}
+            try {
+              await noteQuickSearchSuccess(deps.stateDir, qsOpts.slotKey, {
+                ...(qsOpts.keepAliveMs !== undefined ? { keepAliveMs: qsOpts.keepAliveMs } : {}),
+                ...(qsOpts.chromePath !== undefined ? { chromePath: qsOpts.chromePath } : {}),
+              })
+            } catch { /* 见上：维护性动作，不参与本次结果 */ }
           }
         }
         if (req.trace) {

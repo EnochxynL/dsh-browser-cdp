@@ -310,7 +310,11 @@ describe('trace ring log (1.17.0)', () => {
     void logPath
   })
 
-  it('trace=true appends one JSON line per call and caps at TRACE_MAX_LINES', async () => {
+  // ⚠ 这条循环跑 205 次真实 fetch（每次含一次 await）。默认 5s 超时在**全量并行**下会被打穿，
+  // 而 vitest 的超时是「拒绝测试 promise」而不是取消它——async 函数会继续跑到 finally，
+  // 于是紧接着的那条用例会看到还没被恢复的 `EGO_LINUX_STATE_DIR`（表现为 runtime.profileDir
+  // 指向本用例的临时目录、两条一起红）。给足超时，是这条重循环唯一正确的修法。
+  it('trace=true appends one JSON line per call and caps at TRACE_MAX_LINES', { timeout: 30_000 }, async () => {
     const fs = await import('node:fs')
     const os = await import('node:os')
     const pathm = await import('node:path')
