@@ -10,6 +10,60 @@
 
 # Changelog
 
+## 1.20.0-rc.10 (2026-11-30)
+
+**默认无头 + 撞上人机验证自动换有头窗口重试（bot-wall 有了自己的错误码）。**
+
+### 行为变更（重要）
+
+- `ensureQuickSearchChrome` 的 `headless` **默认从 `false` 翻成 `true`**（1.20.0 起的默认）：
+  无头启动快、不弹窗。要 1.18.0 的老行为（一上来就有头）显式传 `headless: false`。
+  这不是孤立改动——没有「撞墙升级」，默认无头就是把验证码变成死路，两者必须一起来（见下）。
+- `quickSearchOptions.allowHeadedTakeover`（默认 `true`）：撞上人机验证时是否允许升级成可见窗口。
+  `false` = 只报错误、绝不弹窗（无人值守 / 批量场景）。
+- 新增错误码 **`bot-wall`**：人机验证墙现在是一个可判定的失败，而不是「`ok:true` 但页面是验证页」。
+  文案带三样东西——命中的 URL、验证类型（`recaptcha`/`hcaptcha`/`cloudflare`/`captcha`）、
+  以及下一步该做什么（去弹窗里点一下再重试 / 打开开关 / 检查代理）。分四类措辞：
+  开关关着、已升级仍不过、没有可升级的实例、以及「不许升级」时的明确归因。
+
+### 接管流程（`browser-fetch` 里落地）
+
+1. 首次抓取（默认无头）返回 `humanCheck.detected === true`；
+2. 若 `quickSearch` 且 `allowHeadedTakeover !== false` 且确实起过 quick-search 实例 →
+   `escalateQuickSearchChromeToHeaded(stateDir, slotKey)` 换同一个 profile 的有头窗口；
+3. 重新连一次（`continue` 下一轮 attempt，复用刚升级的实例，**不再连环升级**）；
+4. 还是墙 → `bot-wall`，文案说明「已换成有头窗口重试仍未通过，去窗口里完成验证后重试」。
+   `runtime` 上报的 pid/port 同步换成接管后的实例，不撒谎。
+
+### 验证
+
+- 新增 `tests/browser-fetch-takeover.test.ts` 2 条（注入 `connect` 让假 CDP 吐出「有墙」的
+  `Runtime.evaluate`，`resolveEndpoint` 强制 null 以进入 quickSearch 分支，spawn 打桩看真实 argv）：
+  - `allowHeadedTakeover:false` → `bot-wall`，文案含 URL + 开关名 + 验证类型，**spawn 只有 1 次**
+    （首次那个还是 `--headless=new`），彻底不弹窗；
+  - 默认允许接管 → spawn 两次（无头 → 有头），第二次 argv **无** `--headless` 且 `--user-data-dir`
+    与第一次逐字符相同，CDP 只被读了两轮（升级后重试一次就停），最终 `bot-wall` 文案是
+    「已换成有头窗口重试仍未通过」。
+- 既有三个单测按新默认调整（都是我自己 rc.6 / rc.8 / rc.9 写的、编码旧默认的断言）：
+  `search-chrome-argv` 拆成「缺省 → 有 `--headless=new`」与「`headless:false` → 没有」两条；
+  `search-chrome-escalate` 的幂等用例与 `search-chrome-state` 的有头用例显式传 `headless:false`。
+
+- 全量 **1573 passed / 15 skipped**（rc.9 的 1570 + 2 条接管用例 + 1 条 argv 默认无头用例）；
+  `tsc --noEmit` 仍只有那 1 条既有 TS7016。
+
+### 打包说明（rc.8/rc.9 的欠账在本 rc 补上）
+
+`escalateQuickSearchChromeToHeaded` 从本 rc 起**真的**在 `lib/index.js` 里了（`browser-fetch` 是它的
+第一个调用方）：`grep -c escalateQuickSearchChromeToHeaded lib/index.js` = 2，`bot-wall` = 3。
+`quickSearchSlotStatus` 仍为 0——`src/index.ts` 的导出面是 rc.12（task_1B.5）的事。
+
+### 测试工艺补充（踩坑）
+
+假 Chrome 的 `pid` **必须是真活进程**：池的复用判据有 `isAlive(record.pid)`，给个不存在的号会让
+「复用」永远失败 → 每轮 attempt 都重起一个，测试数出 3 次 spawn（真机不会，因为真 pid 活着）。
+本文件的桩给每个假 Chrome 配一个 `node -e setInterval` 替身并让 `kill()` 真的杀掉它，
+否则接管的 `waitForPidGone` 会白等满 5s。
+
 ## 1.20.0-rc.9 (2026-11-30)
 
 **`headless` 落盘 + 槽的三态状态视图。**
