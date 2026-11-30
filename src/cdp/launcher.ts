@@ -221,10 +221,21 @@ export function discoverChromeBinary(
 
 // ── args assembly (T2.12) ───────────────────────────────────────────────────
 
-/** Flags the user must never smuggle into the managed launch. */
+/**
+ * `--proxy-bypass-list` 的取值。**必须与 `runtime/ego-linux/src/chrome.mjs:859` 逐字符一致**
+ * —— 两条通道（quickSearch / ego-linux）挂同一份代理时，回环与本网的绕过规则不能有两套，
+ * 否则同一次搜索在两条通道上一个能访问 localhost、一个不能。
+ *
+ * `<-loopback>` 是 Chromium 的「取消隐式回环绕过」语法：默认情况下回环**总是**绕过代理，
+ * 加上它之后才轮到后面的显式列表决定——这正是我们想要的（本地服务直连，其余走代理）。
+ * 单测 `launcher-proxy.test.ts` 会直接从 chrome.mjs 里抠出这串做逐字符比对。
+ */
+export const PROXY_BYPASS_LIST = '<-loopback>;127.0.0.1;localhost;[::1];172.16.0.0/12;10.0.0.0/8;*.local'
+
+/** 受管启动里用户**永远**不能自己塞的 flag。注意：`proxy` 形参不是解除这条，而是并行的受控通道。 */
 const BLOCKED_ARGS = [
   '--user-data-dir', '--remote-debugging-port', '--remote-allow-origins',
-  '--no-startup-window', '--proxy-server', '--headless',
+  '--no-startup-window', '--proxy-server', '--proxy-bypass-list', '--headless',
 ]
 
 export function buildLaunchArgs(options: {
@@ -238,7 +249,16 @@ export function buildLaunchArgs(options: {
    * without it ("Running as root without --no-sandbox is not supported").
    */
   addNoSandbox?: boolean
+  /**
+   * 受控的出口代理（`''`/undefined = 直连，不加任何 flag）。
+   *
+   * **这不是解除 `BLOCKED_ARGS`**：用户在 `chromeArgs` 里写的 `--proxy-server` 依旧被过滤掉；
+   * 只有调用方（实例池的 `proxy` 槽）能通过这个形参注入，且 bypass 串由本模块统一给出。
+   * `--proxy-server` 是**进程级**参数，运行时改不了 —— 换代理必须换进程（见实例池）。
+   */
+  proxy?: string
 }): string[] {
+  const proxy = (options.proxy ?? '').trim()
   const userArgs = (options.chromeArgs ?? '')
     .split(/\s+/)
     .map((arg) => arg.trim())
@@ -271,6 +291,7 @@ export function buildLaunchArgs(options: {
     // When the user already passed it, keep THEIR position (below) so the
     // argv stays exactly what they wrote; otherwise prepend before headless.
     ...(wantsNoSandbox && !userHasNoSandbox ? ['--no-sandbox'] : []),
+    ...(proxy !== '' ? [`--proxy-server=${proxy}`, `--proxy-bypass-list=${PROXY_BYPASS_LIST}`] : []),
     ...(options.headless ? ['--headless=new'] : []),
     ...dedupedUserArgs,
   ]

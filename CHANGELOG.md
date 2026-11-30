@@ -10,6 +10,33 @@
 
 # Changelog
 
+## 1.20.0-rc.5 (2026-11-30)
+
+**`buildLaunchArgs` 获得受控的 `proxy` 形参（实例池挂代理的那一半）。**
+
+### 新增
+
+- `buildLaunchArgs({ proxy? })`：非空时注入
+  `--proxy-server=<proxy>` + `--proxy-bypass-list=<-loopback>;127.0.0.1;localhost;[::1];172.16.0.0/12;10.0.0.0/8;*.local`，
+  位置在 `--headless=new` 之前（与 `runtime/ego-linux/src/chrome.mjs:858-859` 同序）。
+- 新导出 `PROXY_BYPASS_LIST` 常量。bypass 串是两条通道（quickSearch / ego-linux）的**唯一真源**，
+  单测直接从 `chrome.mjs` 里抠出来逐字符比对——抄两份常量迟早漂。
+- `proxy` 缺省 / 空串 / 纯空白 = 直连，一个 `--proxy-*` flag 都不加；首尾空白自动 trim。
+
+### 安全（本 rc 顺手堵的一个洞）
+
+- **`BLOCKED_ARGS` 补上 `--proxy-bypass-list`**。原来只挡 `--proxy-server`，于是用户能在
+  `chromeArgs` 里塞 `--proxy-bypass-list=*` ——那会让**所有**流量（含本地服务）走代理，
+  直接绕过受控 bypass 列表。`src/config.ts` 的 `CHROME_BLOCKED` 早就挡了这条，launcher 这边漏了。
+  `proxy` 形参**不是**解除 `BLOCKED_ARGS`：用户 argparse 里写的 `--proxy-server` 依旧被过滤。
+
+### 验证
+
+- 新增 `tests/launcher-proxy.test.ts` 6 条：bypass 串与 `chrome.mjs:859` 逐字符一致；注入顺序；
+  直连三态（缺省/空/空白）；trim；用户偷塞的 `--proxy-server`/`--proxy-bypass-list` 都被过滤；
+  不传 proxy 时既有安全边界不变。
+- 既有 `cdp-launcher` / `config` 96 条回归全绿；全量 `npm test`：**1556 passed / 15 skipped**。
+
 ## 1.20.0-rc.4 (2026-11-30)
 
 **池状态视图：`quickSearchChromeStatus()` 返回 `slots[]`。**
