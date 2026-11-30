@@ -275,6 +275,9 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     port: 0, // 系统分配，从 stderr 读回
     headless,
     chromeArgs: options.chromeArgs,
+    // `--proxy-server` 是**进程级**参数：这个槽的出口在这一刻就定死了，
+    // 之后改配置只能靠「record.proxy 不一致 → 杀旧建新」生效（下次冷启动）。
+    proxy,
   })
   const child = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
   child.on('error', () => { /* surfaced via watchDevtoolsUrl reject */ })

@@ -10,6 +10,28 @@
 
 # Changelog
 
+## 1.20.0-rc.6 (2026-11-30)
+
+**`ensureQuickSearchChrome` 把 `proxy` / `headless` 真正送进 spawn（Phase 1 的接线）。**
+
+### 变更
+
+- `ensure` 起新实例时把 `proxy` 传给 `buildLaunchArgs`，于是 `proxy` 槽的 Chrome 进程带上
+  `--proxy-server` + 受控 bypass，`direct` 槽完全不带。`headless` 本来就在传（1.18.0 起），
+  本 rc 只是补上它的断言。
+- 落盘 `Record.proxy` 与 spawn 实参是同一份值——「配置改了但 argv 没变」这种静默错不可能出现。
+
+### 验证
+
+- 新增 `tests/search-chrome-argv.test.ts` 3 条。手法：把 `node:child_process` 的 `spawn` 换掉，
+  记录 ensure **实际要起的 argv**，再按脚本回放 `DevTools listening on …`。
+  断的是「ensure → spawn 的实参」，与 rc.5「参数组装对不对」不重叠：
+  - `proxy:''` → 无 `--proxy-server`，有 `--headless=new`，`--user-data-dir` 落 `search-profile-direct`；
+  - `proxy:'http://127.0.0.1:7890'` → 两者都在，`--user-data-dir` 落 `search-profile-proxy`，
+    且状态文件里 `proxy` 字段等于同一值；
+  - `headless` 缺省 → 不加 `--headless`（有头窗口，供人工过验证码）。
+- 全量 `npm test`：**1559 passed / 15 skipped**，零回归。
+
 ## 1.20.0-rc.5 (2026-11-30)
 
 **`buildLaunchArgs` 获得受控的 `proxy` 形参（实例池挂代理的那一半）。**
