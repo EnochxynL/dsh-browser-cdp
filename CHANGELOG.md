@@ -41,6 +41,9 @@
 
 ### 验证
 
+- `publishConfig.tag` = `next`（仓库 `tests/manifest.test.ts` 的 dist-tag 守卫只认
+  `latest|next|dsh-x.y.z`，`rc` 会被它判为「typo tag」。计划里写的「tag 置 rc」与这条守卫冲突，
+  以守卫为准：`next` 同样是 prerelease 通道，且不碰 `latest`）。
 - 新增 `tests/search-chrome-pool.test.ts` 10 条：`sanitize` 三例、按槽路径两例、
   复用判据四例（含「代理变了不复用」「direct 记录不被 proxy 槽认领」）、shutdown 兼容一例。
 - 全量 `npm test`：**1541 passed / 15 skipped**（基线 1531 + 新增 10），零回归。
