@@ -10,6 +10,19 @@
 
 # Changelog
 
+## 1.17.0 (2026-11-30)
+
+**正式版收口：运行时身份披露（缺陷 #6#7 —— 「弹的到底是不是 ego」之争的根治）。**
+
+- `FetchRenderedOk.runtime?: {kind:'ego-lite', profileDir, pid, port}`——每次成功返回都带驱动者身份。
+- `bcdp_doctor` 增 `runtime identity:` 行：明示 bcdp 驱动的是 ego-LITE（系统 Chrome --class=ego-lite-linux），**不是**用户的 ego app；LITE 进程 pid/port/profile 存活状态。
+- README/浏览器文档增「双运行时身份」节：ego app（space 按钮 UI）与 ego-LITE（原生 Chrome UI）对照表 + cookie 两本账说明。
+- 文案纠偏（R7）：wait_for_human 描述与 4 处面板文案，"agent browser window"→"ego-LITE 窗口（无 space 按钮的原生 Chrome，非 ego app）"。
+- schema 天花板闸维持 ≤24,094：描述措辞压缩以保闸。
+- 测试 +2（runtime 字段/错误路径不带），全量 1491 passed。
+
+rc.1 humanCheck 上浮 + rc.2 headers 白名单 + rc.3 trace 环形日志一并随正式版。
+
 ## 1.17.0-rc.3 (2026-11-30)
 
 **browser-fetch trace 环形日志（缺陷 #5：可观测性为零）。**

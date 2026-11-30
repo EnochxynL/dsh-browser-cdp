@@ -56,3 +56,26 @@ markdown 化归消费方（dsh-union-search 的宿主同款优化器）。
 ## 消费方
 
 - dsh-union-search >= 0.13.0：fetch provider 的浏览器升级档（web_fetch 登录墙/JS 空壳页特征命中才升级）。
+
+## 双运行时身份（1.17.0 必读）
+
+**本插件的 agent 工具（bcdp_* 与 browser-fetch）驱动的不是你的 ego app，而是
+ego-LITE CLI 运行时**——一个带 `--class=ego-lite-linux`、独立 profile 目录
+（`%LOCALAPPDATA%\ego-lite-linux\profile`）的系统 Chrome 窗口：
+
+| | ego app（你日常用的） | ego-LITE（本插件驱动） |
+|---|---|---|
+| 进程 | `ego.exe` 家族 | `chrome.exe --class=ego-lite-linux` |
+| 界面 | 壳层 UI + **space 按钮** | **原生 Chrome UI，无 space 按钮** |
+| cookie | 独立一份 | 独立另一份（与 ego app 不互通） |
+| agent 可连 | 否（永不 attach） | 是（browser.json 端点） |
+
+推论：
+
+1. **弹出的 Chrome 窗口 = ego-LITE**，不是 fallback、也不是你的日常 Chrome。
+2. **「到 ego 浏览器窗口完成登录/过验证码」一律指 ego-LITE 窗口**（无 space
+   按钮那个）。在 ego app 里登录的站点，browser-fetch 拿不到。
+3. 需要登录态的请求会共享 LITE profile 的 cookie；`headers.cookie` 被 transport
+   整体拒绝——cookie 只能来自该 profile 的真实登录。
+4. `FetchRenderedOk.runtime`（1.17.0）携带 `{kind:'ego-lite', profileDir, pid, port}`；
+   `bcdp_doctor` 输出 `runtime identity:` 行，两者是判定「现在驱动的是谁」的权威。

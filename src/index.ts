@@ -35,7 +35,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { darwinChromeCandidates as launcherDarwinChromeCandidates, posixChromeCandidates as launcherPosixChromeCandidates, windowsEnvChromeCandidates } from './cdp/launcher.ts'
-import { importLoginCookies } from './login-import.ts'
+import { importLoginCookies, resolveEgoStateDir } from './login-import.ts'
 import { TOOL_ACTION_LABELS, initCastServer, markEgoToolCall, getLastEgoActivity, onEgoActivity, setAttachEndpoint, recycleWorker, getCliPollStatus, getAttachEndpoint, broadcastCliFrames, broadcastCliSpaces, getCliTrackAll, pushFocus, panelWatcherCount, getWatchCounters } from './cast-server.ts'
 import { CliFramePoller, buildFrameScript, FRAME_SENTINEL } from './cast/cli-frame-poller.ts'
 import { BROWSER_FETCH_SERVICE_NAME, createBrowserFetchService } from './browser-fetch.ts'
@@ -5638,7 +5638,7 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
     defineTool({
       name: 'bcdp_wait_for_human',
       description:
-        'Block until a human clears a CAPTCHA / completes a login or 2FA on the page, and (optionally) until `selector` appears as the "done" signal. Say what you need in the conversation FIRST ("solve it in the agent browser window, I will wait"), then call this. Returns { needed, resolved, waitedMs, polls, detected, kind, url }. A timeout is NOT an error: resolved=false means "still not done" — report back and call again, or escalate with bcdp_space({op:"handoff"}) for a full takeover. This is a deliberate blocking poll, NOT an approval flow.',
+        'Block until a human clears a CAPTCHA / completes a login or 2FA on the page, and (optionally) until `selector` appears as the "done" signal. Say what you need in the conversation FIRST ("solve it in the ego-LITE window — plain Chrome, NO space button, not your ego app — I will wait"), then call this. Returns { needed, resolved, waitedMs, polls, detected, kind, url }. A timeout is NOT an error: resolved=false means "still not done" — report back and call again, or escalate with bcdp_space({op:"handoff"}) for a full takeover. This is a deliberate blocking poll, NOT an approval flow.',
       parameters: {
         space: { type: 'string', description: 'Task-space name or numeric id; defaults to the active space.' },
         selector: { type: 'string', description: 'Optional CSS selector that signals completion (e.g. ".dashboard"); the poll succeeds once the challenge is gone AND this element exists.' },
@@ -5831,6 +5831,29 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
         // vendored runtime
         lines.push(`egoBin: ${cfg.egoBin}`)
         try { lines.push(`egoBin exists: ${existsSync(cfg.egoBin)}`) } catch { lines.push('egoBin exists: n/a') }
+        // 1.17.0 runtime identity: the doctor must say WHICH browser the tools
+        // drive — the ego-LITE CLI runtime (a system Chrome with
+        // --class=ego-lite-linux and its OWN profile), never the user's ego
+        // app. Two runtimes = two cookie stores; conflating them sent users
+        // hunting for tabs that only exist in the LITE window (2026-11-30).
+        {
+          let bjPort: number | null = null
+          let bjPid: number | null = null
+          let bjProfile = ''
+          try {
+            const raw = readFileSync(join(resolveEgoStateDir(process.env), 'browser.json'), 'utf8')
+            const j = JSON.parse(raw) as { port?: unknown; pid?: unknown; profileDir?: unknown }
+            if (typeof j.port === 'number') bjPort = j.port
+            if (typeof j.pid === 'number') bjPid = j.pid
+            if (typeof j.profileDir === 'string') bjProfile = j.profileDir
+          } catch { /* no live LITE browser */ }
+          const alive = bjPort !== null && bjPid !== null && (() => { try { process.kill(bjPid!, 0); return true } catch { return false } })()
+          lines.push(
+            `runtime identity: bcdp drives the ego-LITE runtime (system Chrome --class=ego-lite-linux), NOT your ego app — ` +
+            `LITE browser: ${alive ? `RUNNING pid=${bjPid} port=${bjPort}` : 'not running'} profile=${bjProfile || join(resolveEgoStateDir(process.env), 'profile')}` +
+            ` | ego app (space-button UI, separate cookies) is a different program the agent tools never attach to`,
+          )
+        }
         // Chrome candidates
         const chrome = findChromeBinary()
         const configured = cfg.chromePath

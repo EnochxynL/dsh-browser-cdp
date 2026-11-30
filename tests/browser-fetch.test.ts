@@ -294,7 +294,7 @@ describe('trace ring log (1.17.0)', () => {
   it('trace=false writes nothing to disk', async () => {
     const { createBrowserFetchService } = await import('../src/browser-fetch.ts')
     const { resolveEgoStateDir } = await import('../src/login-import.ts')
-    const dir = resolveEgoStateDir({ ...process.env, EGO_LINUX_STATE_DIR: undefined, LOCALAPPDATA: undefined, USERPROFILE: undefined, HOME: undefined, XDG_STATE_HOME: undefined } as Record<string, string>)
+    const dir = resolveEgoStateDir({} as NodeJS.ProcessEnv)
     const logPath = `${dir}/browser-fetch.log`
     // force-create a sentinel to detect any write attempt in a no-trace run
     const fake = makeFakeCdp()
@@ -360,5 +360,31 @@ describe('trace ring log (1.17.0)', () => {
       else process.env.EGO_LINUX_STATE_DIR = prev
       fs.rmSync(tmp, { recursive: true, force: true })
     }
+  })
+})
+
+describe('runtime identity (1.17.0)', () => {
+  it('success result carries runtime {kind: ego-lite, profileDir, pid, port}', async () => {
+    const { createBrowserFetchService } = await import('../src/browser-fetch.ts')
+    const fake = makeFakeCdp()
+    const svc = createBrowserFetchService({ resolveEndpoint: async () => 'ws://127.0.0.1:3171/devtools/browser/x', connect: async () => ({ client: fake, close: () => {} }) })
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/who' })
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.runtime).toBeDefined()
+      expect(res.runtime!.kind).toBe('ego-lite')
+      expect(res.runtime!.port).toBe(3171)
+      expect(typeof res.runtime!.profileDir).toBe('string')
+      expect(res.runtime!.profileDir).toContain('ego-lite-linux')
+    }
+  })
+
+  it('error results do not carry runtime (nothing served)', async () => {
+    const { createBrowserFetchService } = await import('../src/browser-fetch.ts')
+    const fake = makeFakeCdp({ html: '' })
+    const svc = createBrowserFetchService({ resolveEndpoint: async () => 'ws://127.0.0.1:3171/devtools/browser/x', connect: async () => ({ client: fake, close: () => {} }) })
+    const res = await svc.fetchRenderedHtml({ url: 'https://93.184.216.34/err' })
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect((res as { runtime?: unknown }).runtime).toBeUndefined()
   })
 })

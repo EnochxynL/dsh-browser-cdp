@@ -65,12 +65,18 @@ export interface FetchRenderedRequest {
 export const TRACE_MAX_LINES = 200
 
 /** 1.17.0 trace helper: best-effort pid from browser.json (stale is fine). */
-function readLastKnownPid(): number | null {
+function readBrowserIdentity(): { pid: number | null; profileDir: string } {
+  const dir = resolveEgoStateDir()
   try {
-    const raw = fs.readFileSync(path.join(resolveEgoStateDir(), 'browser.json'), 'utf8')
-    const pid = (JSON.parse(raw) as { pid?: unknown }).pid
-    return typeof pid === 'number' ? pid : null
-  } catch { return null }
+    const raw = fs.readFileSync(path.join(dir, 'browser.json'), 'utf8')
+    const j = JSON.parse(raw) as { pid?: unknown; profileDir?: unknown }
+    return {
+      pid: typeof j.pid === 'number' ? j.pid : null,
+      profileDir: typeof j.profileDir === 'string' ? j.profileDir : path.join(dir, 'profile'),
+    }
+  } catch {
+    return { pid: null, profileDir: path.join(dir, 'profile') }
+  }
 }
 
 export interface FetchRenderedOk {
@@ -87,6 +93,14 @@ export interface FetchRenderedOk {
    * captcha | null.
    */
   humanCheck?: { detected: boolean; kind: string | null }
+  /**
+   * 1.17.0: which browser runtime actually served this fetch. THIS IS NOT
+   * the user's ego app — it is the ego-LITE CLI runtime (a system Chrome
+   * with --class=ego-lite-linux and its own profile dir). kind is 'ego-lite'
+   * here; consumers must surface it so users stop mistaking the popup window
+   * for their logged-in ego app (two separate cookie stores).
+   */
+  runtime?: { kind: 'ego-lite'; profileDir: string; pid: number | null; port: number | null }
 }
 
 export type BrowserFetchErrorCode =
@@ -237,14 +251,14 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
     // 1.17.0 trace: pid comes from browser.json via the resolver-provided
     // state snapshot; parse best-effort from the wsUrl host port is already
     // done by the caller, pid is carried through browser.json by resolve.
-    const bjPid = readLastKnownPid()
+    const bjIdentity = readBrowserIdentity()
     try {
       conn = await connect(wsUrl, 5000)
       const client = conn.client
       const created = await client.call('Target.createTarget', { url: 'about:blank', background: true }, undefined, 8000) as { targetId?: string }
       targetId = typeof created?.targetId === 'string' ? created.targetId : null
       if (!targetId) return err('nav-failed', 'Target.createTarget returned no targetId')
-      onTarget?.(bjPid ?? null, targetId)
+      onTarget?.(bjIdentity.pid, targetId)
       const attached = await client.call('Target.attachToTarget', { targetId, flatten: true }, undefined, 8000) as { sessionId?: string }
       sessionId = typeof attached?.sessionId === 'string' ? attached.sessionId : null
       if (!sessionId) return err('nav-failed', 'Target.attachToTarget returned no sessionId')
@@ -369,6 +383,12 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
 
       /** 1.17.0: single exit records the trace line when req.trace is on. */
       async function finish(result: FetchRenderedOk | FetchRenderedErr): Promise<FetchRenderedOk | FetchRenderedErr> {
+        if (result.ok) {
+          // 1.17.0: runtime identity on every success — consumers surface it
+          // so users know this was the ego-LITE Chrome, not their ego app.
+          const id = readBrowserIdentity()
+          result.runtime = { kind: 'ego-lite', profileDir: id.profileDir, pid: id.pid ?? lastPid, port: lastPort }
+        }
         if (req.trace) {
           const okLine = result.ok
             ? { statusCode: result.statusCode, bytes: Buffer.byteLength(result.html, 'utf8'), humanCheck: result.humanCheck ?? null }
