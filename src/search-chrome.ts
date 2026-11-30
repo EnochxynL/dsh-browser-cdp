@@ -18,7 +18,11 @@
  *    这是刻意的：搜索 SERP 不需要登录，且避免把自动化指纹挂到用户账号上。
  *  - 端口 0（由系统分配）→ 从 stderr 的 `DevTools listening on ws://...` 读回。
  *  - keepAliveMs 空闲自毁，避免每次搜索都留一个常驻进程。
- *  - 单飞：同一时刻只允许一个 quick-search Chrome，并发请求排队复用同一个。
+ *  - 1.20.0 起改为**实例池**：`--proxy-server` 是进程级启动参数，国内引擎（直连）与
+ *    外网引擎（代理）无法共存于同一进程，所以按**出口**分槽（`direct` / `proxy`，
+ *    预留 `engine:<id>` 独占用）。每槽独立 profile、独立状态文件、独立空闲计时。
+ *    槽粒度锁死，不得按 purpose 再造新槽（否则会反复杀旧建新）。
+ *    profile / 状态文件必须按槽隔离 —— Chrome 有 profile 锁，两实例争同一目录会启动失败。
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,7 +31,25 @@ import path from 'node:path'
 import { buildLaunchArgs, discoverChromeBinary } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
 
+/**
+ * 池槽位标识。粒度**锁死**：
+ *  - `'direct'`  直连出口（国内引擎，硬闸）
+ *  - `'proxy'`   代理出口（外网引擎）
+ *  - `` `engine:${string}` `` 单引擎独占用扩展位（当前无人使用，留扩展）
+ *
+ * 不要按 purpose / 请求再造新槽：换代理必须换槽（`record.proxy` 校验），
+ * 但同一出口只能有一个槽，否则会反复杀旧建新。
+ */
+export type ChromeSlotKey = 'direct' | 'proxy' | `engine:${string}`
+
 export interface QuickSearchOptions {
+  /** 池键。缺省 `'direct'`（= 1.18.0 的单例行为，零回归）。 */
+  slotKey?: ChromeSlotKey
+  /**
+   * 该槽要用的代理串（`''` = 直连）。与 slotKey 绑定：**换代理必须换槽**，
+   * 同槽换代理会在下次取用时杀掉旧实例重建（拿旧代理跑新出口是静默错误）。
+   */
+  proxy?: string
   /** 复用已起的实例；默认 true。设 false 强制重启一个干净的。 */
   reuse?: boolean
   /** 空闲多久后自动关闭（ms）。默认 90s：连着搜几次够用，之后让位。 */
@@ -57,19 +79,53 @@ interface Record {
   wsUrl: string
   profileDir: string
   startedAt: number
+  /** 该实例启动时用的代理串（`''` = 直连）。复用前必须比对，不一致即重建。 */
+  proxy: string
 }
 
-let current: { record: Record; child: ChildProcess | null; idleTimer: NodeJS.Timeout | null } | null = null
+interface Slot {
+  key: ChromeSlotKey
+  record: Record
+  child: ChildProcess | null
+  idleTimer: NodeJS.Timeout | null
+  headless: boolean
+  /** 该槽当前实例的出口代理（`''` = 直连）；与 `record.proxy` 同步。 */
+  proxy: string
+}
 
-const STATE_FILE = 'search-chrome.json'
+/**
+ * 全池。键 = slotKey，不是 engineId —— engineId → slotKey 由出口解析决定
+ * （union-search 的 `resolveBrowserEgress`）。槽按 key 常驻，各自独立计时。
+ */
+const slots = new Map<ChromeSlotKey, Slot>()
+
+/** 默认槽：1.18.0 的单例行为落在这里，旧调用方无需改动。 */
+const DEFAULT_SLOT_KEY: ChromeSlotKey = 'direct'
+
 const LAUNCH_TIMEOUT_MS = 20_000
 
-function statePath(stateDir?: string): string {
-  return path.join(stateDir ?? resolveEgoStateDir(), STATE_FILE)
+/**
+ * 槽键 → 文件名字段。仅保留 `[a-z0-9_-]`，其余转 `-`（防路径穿越：
+ * `engine:BRAVE/../../x` 这类键不得逃出 stateDir）。
+ */
+export function sanitize(key: string): string {
+  const cleaned = key.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-')
+  return cleaned === '' ? 'slot' : cleaned
 }
 
-function profileDir(stateDir?: string): string {
-  return path.join(stateDir ?? resolveEgoStateDir(), 'search-profile')
+/** 槽的状态文件：`<stateDir>/search-chrome-<sanitized>.json`（按槽隔离，避免跨进程认错 pid）。 */
+export function statePathFor(stateDir: string | undefined, key: ChromeSlotKey): string {
+  return path.join(stateDir ?? resolveEgoStateDir(), `search-chrome-${sanitize(key)}.json`)
+}
+
+/** 槽的 profile：`<stateDir>/search-profile-<sanitized>`（按槽隔离，Chrome 有 profile 锁）。 */
+export function profileDirFor(stateDir: string | undefined, key: ChromeSlotKey): string {
+  return path.join(stateDir ?? resolveEgoStateDir(), `search-profile-${sanitize(key)}`)
+}
+
+/** 从已落盘/在内存的槽反推 stateDir（`<dir>/search-profile-<key>` 的父目录）。 */
+function stateDirOf(slot: Slot): string | undefined {
+  return slot.record.profileDir === '' ? undefined : path.dirname(slot.record.profileDir)
 }
 
 async function readRecord(file: string): Promise<Record | null> {
@@ -83,6 +139,8 @@ async function readRecord(file: string): Promise<Record | null> {
       wsUrl: j.wsUrl,
       profileDir: typeof j.profileDir === 'string' ? j.profileDir : '',
       startedAt: typeof j.startedAt === 'number' ? j.startedAt : 0,
+      // 1.18.0 的状态文件没有 proxy 字段 → 视为直连（当时的 quickSearch 不支持代理）。
+      proxy: typeof j.proxy === 'string' ? j.proxy : '',
     }
   } catch {
     return null
@@ -125,6 +183,13 @@ function watchDevtoolsUrl(child: ChildProcess, timeoutMs: number): Promise<{ wsU
       clearTimeout(timer)
       child.stderr?.off('data', onData)
       child.off('exit', onExit)
+      child.off('error', onError)
+    }
+    // spawn 本身失败（ENOENT/无执行权限）不会有 exit 事件，只有 error —— 不接就会白等
+    // 一个 LAUNCH_TIMEOUT_MS 再报「超时」，把「chromePath 写错」误报成「Chrome 起得慢」。
+    const onError = (error: Error) => {
+      cleanup()
+      reject(new Error(`quick-search chrome failed to spawn: ${error.message}`))
     }
     const onData = (chunk: Buffer) => {
       buf += chunk.toString('utf8')
@@ -143,35 +208,54 @@ function watchDevtoolsUrl(child: ChildProcess, timeoutMs: number): Promise<{ wsU
     }
     child.stderr?.on('data', onData)
     child.once('exit', onExit)
+    child.once('error', onError)
   })
 }
 
 /**
- * 确保有一个可用的 quick-search Chrome，返回其 CDP 端点。
+ * 复用判据：出口一致 + pid 活 + CDP 真的应答。
  *
- * 幂等：已有存活实例且应答 → 直接复用（reused:true）。
- * 并发安全：模块级 current 保证同一时刻只起一个。
+ * 顺序有意：**先比 proxy**（纯比较，不发网络）。代理不同时即使实例还活着也必须
+ * 杀旧建新 —— 拿旧代理的浏览器去跑新出口的查询是静默错误，比杀掉更贵。
+ */
+async function slotUsable(record: Record, wantProxy: string): Promise<boolean> {
+  if (record.proxy !== wantProxy) return false
+  if (!isAlive(record.pid)) return false
+  return endpointAnswers(record.wsUrl)
+}
+
+/**
+ * 确保指定槽有一个可用的 quick-search Chrome，返回其 CDP 端点。
+ *
+ * 幂等：同槽已有存活实例、CDP 应答、且**出口代理一致** → 直接复用（reused:true）。
+ * 并发安全：模块级 slots 保证同一槽同一时刻只起一个；不同槽互不影响。
  */
 export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}): Promise<QuickSearchEndpoint> {
   const stateDir = options.stateDir
-  const file = statePath(stateDir)
+  const key = options.slotKey ?? DEFAULT_SLOT_KEY
+  const proxy = (options.proxy ?? '').trim()
+  const headless = options.headless === true
+  const file = statePathFor(stateDir, key)
   const reuse = options.reuse !== false
 
-  // ① 内存里已有的：活着且应答就复用，顺手重置空闲计时
-  if (reuse && current) {
-    if (isAlive(current.record.pid) && (await endpointAnswers(current.record.wsUrl))) {
-      armIdleTimer(options.keepAliveMs)
-      return { ...current.record, reused: true }
-    }
-    await shutdownQuickSearchChrome(stateDir)
-  }
-
-  // ② 磁盘记录（跨调用/跨进程）：同样要求 pid 活 + CDP 应答
   if (reuse) {
+    // ① 内存里已有的槽：活着 + 应答 + 出口一致就复用，顺手重置该槽的空闲计时
+    const existing = slots.get(key)
+    if (existing) {
+      if (await slotUsable(existing.record, proxy)) {
+        armIdleTimer(existing, options.keepAliveMs)
+        return { ...existing.record, reused: true }
+      }
+      // 出口变了 / 实例死了：先把这个槽收干净，再往下走
+      await shutdownSlot(stateDir, key)
+    }
+
+    // ② 磁盘记录（跨调用/跨进程）：同样三条判据
     const rec = await readRecord(file)
-    if (rec && isAlive(rec.pid) && (await endpointAnswers(rec.wsUrl))) {
-      current = { record: rec, child: null, idleTimer: null }
-      armIdleTimer(options.keepAliveMs)
+    if (rec && (await slotUsable(rec, proxy))) {
+      const slot: Slot = { key, record: rec, child: null, idleTimer: null, headless, proxy }
+      slots.set(key, slot)
+      armIdleTimer(slot, options.keepAliveMs)
       return { ...rec, reused: true }
     }
   }
@@ -183,13 +267,13 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
       'no Chrome binary found for quick-search: set chromePath in dsh-browser-cdp settings, or install Chrome/Edge/Brave',
     )
   }
-  const userDataDir = profileDir(stateDir)
+  const userDataDir = profileDirFor(stateDir, key)
   await fsp.mkdir(userDataDir, { recursive: true })
 
   const args = buildLaunchArgs({
     userDataDir,
     port: 0, // 系统分配，从 stderr 读回
-    headless: options.headless === true,
+    headless,
     chromeArgs: options.chromeArgs,
   })
   const child = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
@@ -209,33 +293,37 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     wsUrl: announced.wsUrl,
     profileDir: userDataDir,
     startedAt: Date.now(),
+    proxy,
   }
-  current = { record, child, idleTimer: null }
+  const slot: Slot = { key, record, child, idleTimer: null, headless, proxy }
+  slots.set(key, slot)
   try {
     await fsp.writeFile(file, JSON.stringify(record, null, 2), 'utf8')
   } catch { /* 状态文件写失败不该毁掉这次搜索 */ }
-  armIdleTimer(options.keepAliveMs)
+  armIdleTimer(slot, options.keepAliveMs)
 
   return { ...record, reused: false }
 }
 
-/** 重置空闲自毁计时器。keepAliveMs<=0 表示不自动关。 */
-function armIdleTimer(keepAliveMs?: number): void {
-  if (!current) return
-  if (current.idleTimer) clearTimeout(current.idleTimer)
+/**
+ * 重置**该槽**的空闲自毁计时器。keepAliveMs<=0 表示不自动关。
+ *
+ * 按槽计时是有意的：直连槽空闲时自毁不得把正在跑外网引擎的代理槽一起带走。
+ */
+function armIdleTimer(slot: Slot, keepAliveMs?: number): void {
+  if (slot.idleTimer) clearTimeout(slot.idleTimer)
+  slot.idleTimer = null
   const ms = keepAliveMs ?? 90_000
-  if (ms <= 0) {
-    current.idleTimer = null
-    return
-  }
-  current.idleTimer = setTimeout(() => { void shutdownQuickSearchChrome() }, ms)
-  current.idleTimer.unref?.()
+  if (ms <= 0) return
+  const stateDir = stateDirOf(slot)
+  slot.idleTimer = setTimeout(() => { void shutdownSlot(stateDir, slot.key) }, ms)
+  slot.idleTimer.unref?.()
 }
 
-/** 关掉 quick-search Chrome 并清状态。幂等，永不抛。 */
-export async function shutdownQuickSearchChrome(stateDir?: string): Promise<void> {
-  const entry = current
-  current = null
+/** 关掉指定槽并清其状态文件。幂等，永不抛。 */
+async function shutdownSlot(stateDir: string | undefined, key: ChromeSlotKey): Promise<void> {
+  const entry = slots.get(key)
+  slots.delete(key)
   if (entry) {
     if (entry.idleTimer) clearTimeout(entry.idleTimer)
     if (entry.child) {
@@ -245,13 +333,24 @@ export async function shutdownQuickSearchChrome(stateDir?: string): Promise<void
     }
   }
   try {
-    await fsp.rm(statePath(stateDir), { force: true })
+    await fsp.rm(statePathFor(stateDir ?? (entry ? stateDirOf(entry) : undefined), key), { force: true })
   } catch { /* ignore */ }
+}
+
+/**
+ * 关掉 quick-search Chrome 并清状态。幂等，永不抛。
+ *
+ * 1.20.0 的池化改造中此函数的**签名与语义保持不变**：不带 slotKey 时只针对
+ * `'direct'` 槽（1.18.0 只有这一个槽）。按槽关闭的公开形参在后续 rc 落地。
+ */
+export async function shutdownQuickSearchChrome(stateDir?: string): Promise<void> {
+  await shutdownSlot(stateDir, DEFAULT_SLOT_KEY)
 }
 
 /** 当前是否有 quick-search Chrome 在跑（供 doctor / settings 展示）。 */
 export function quickSearchChromeStatus(stateDir?: string): { running: boolean; pid?: number; port?: number; profileDir?: string } {
-  const rec = current?.record
+  void stateDir
+  const rec = slots.get(DEFAULT_SLOT_KEY)?.record
   if (rec && isAlive(rec.pid)) {
     return { running: true, pid: rec.pid, port: rec.port, profileDir: rec.profileDir }
   }

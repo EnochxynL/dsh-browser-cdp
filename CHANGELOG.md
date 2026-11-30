@@ -10,6 +10,43 @@
 
 # Changelog
 
+## 1.20.0-rc.1 (2026-11-30)
+
+**快速搜索 Chrome 从单例改实例池（地基）。**
+
+`--proxy-server` 是进程级启动参数，国内引擎（必须直连）与外网引擎（必须代理）
+无法共存于一个 Chrome，所以 1.20.0 按**出口**分槽。本 rc 只落地池的骨架，
+行为与 1.18.0 等价（默认全落 `direct` 槽）。
+
+### 新增 / 变更
+
+- `ChromeSlotKey = 'direct' | 'proxy' | \`engine:${string}\``（粒度锁死，不按 purpose 造槽）。
+- `Slot` 接口 + `slots: Map<ChromeSlotKey, Slot>` 取代模块级单例 `current`。
+- **按槽路径隔离**：`search-chrome-<key>.json` / `search-profile-<key>`，`sanitize()` 只留
+  `[a-z0-9_-]`，`engine:BRAVE/x` → `engine-brave-x`（防路径穿越，也防两实例争同一 profile 锁）。
+- `ensureQuickSearchChrome({ slotKey?, proxy? })`：缺省 `slotKey:'direct'`。
+- **复用校验多一条 `record.proxy === options.proxy`**：代理变了即使实例还活着也杀旧建新
+  （拿旧代理跑新出口查询是静默错误）。`Record` 落盘 `proxy` 字段，缺字段的老状态文件视为直连。
+- 空闲自毁按槽计时（`armIdleTimer(slot, ms)`），并且计时器现在用**该槽自己的 stateDir**
+  （1.18.0 里 override stateDir 时计时器会去默认目录删文件）。
+- `watchDevtoolsUrl` 接 `child.once('error')`：spawn 失败（chromePath 写错/无执行权限）
+  以前会白等 20s 再报「超时」，现在立刻报 `failed to spawn: …`。
+
+### 兼容
+
+- `shutdownQuickSearchChrome(stateDir)` 签名与语义不变，只针对 `direct` 槽（1.18.0 只有这一个）。
+- `quickSearchChromeStatus()` 返回形状不变（读 `direct` 槽）；`slots` 数组在 rc.4 落地。
+- 升级后旧 `search-chrome.json` / `search-profile` 不再被使用；上一个版本遗留的 quick-search
+  Chrome 不会被本版本接管（它自带 90s 空闲自毁；若进程残留，手工结束即可）。
+
+### 验证
+
+- 新增 `tests/search-chrome-pool.test.ts` 10 条：`sanitize` 三例、按槽路径两例、
+  复用判据四例（含「代理变了不复用」「direct 记录不被 proxy 槽认领」）、shutdown 兼容一例。
+- 全量 `npm test`：**1541 passed / 15 skipped**（基线 1531 + 新增 10），零回归。
+- `tsc -p tsconfig.json --noEmit` 零新增错误（仓内既有的
+  `tests/quicksearch-e2e.test.ts` TS7016 跨仓无 d.ts 与本 rc 无关，已核对）。
+
 ## 1.19.0 (2026-06-21)
 
 **第五类连接通道：obscura（受管无头 CDP 引擎）。**
