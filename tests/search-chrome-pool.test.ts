@@ -82,8 +82,18 @@ async function fakeCdp(): Promise<{ wsUrl: string; port: number }> {
   return { wsUrl: `ws://127.0.0.1:${port}/devtools/browser/fake`, port }
 }
 
-/** 落一条「pid 活着 + 端点应答 + 指定代理」的磁盘记录，用来喂复用分支。 */
-async function seedRecord(dir: string, slot: ChromeSlotKey, proxy: string): Promise<{ wsUrl: string; pid: number }> {
+/**
+ * 落一条「pid 活着 + 端点应答 + 指定代理」的磁盘记录，用来喂复用分支。
+ *
+ * `headless` 自 rc.9 起也落盘，并且**复用时的状态以记录为准**（不是本次请求的参数），
+ * 所以这里要能把「这个实例当初是怎么起的」写清楚。不传则写 `false`（1.18.0 的默认：有头）。
+ */
+async function seedRecord(
+  dir: string,
+  slot: ChromeSlotKey,
+  proxy: string,
+  headless = false,
+): Promise<{ wsUrl: string; pid: number }> {
   const { wsUrl, port } = await fakeCdp()
   const pid = await fakeAlivePid()
   const record = {
@@ -93,6 +103,7 @@ async function seedRecord(dir: string, slot: ChromeSlotKey, proxy: string): Prom
     profileDir: profileDirFor(dir, slot),
     startedAt: Date.now(),
     proxy,
+    headless,
   }
   await writeFile(statePathFor(dir, slot), JSON.stringify(record, null, 2), 'utf8')
   return { wsUrl, pid }
@@ -403,7 +414,9 @@ describe('池状态视图（task_1.6）', () => {
 
   it('两槽各带 key / proxy / headless', async () => {
     const dir = await tempStateDir()
-    await seedRecord(dir, 'direct', '')
+    // 记录里的 headless 是**事实**：复用时不按本次请求参数改写（rc.9），
+    // 所以左槽要真写成 true 才能报出 headless:true。
+    await seedRecord(dir, 'direct', '', true)
     await seedRecord(dir, 'proxy', 'http://p.example:9')
 
     await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', headless: true, keepAliveMs: 0 })

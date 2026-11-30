@@ -81,6 +81,11 @@ interface Record {
   startedAt: number
   /** 该实例启动时用的代理串（`''` = 直连）。复用前必须比对，不一致即重建。 */
   proxy: string
+  /**
+   * 这个实例是**真的**以无头起的（`--headless=new`）。要落盘：跨进程看状态时
+   * 「内存里没有」不能推断成「有头」——接管态是 1B 的一等状态，不能靠猜。
+   */
+  headless: boolean
 }
 
 interface Slot {
@@ -141,6 +146,8 @@ async function readRecord(file: string): Promise<Record | null> {
       startedAt: typeof j.startedAt === 'number' ? j.startedAt : 0,
       // 1.18.0 的状态文件没有 proxy 字段 → 视为直连（当时的 quickSearch 不支持代理）。
       proxy: typeof j.proxy === 'string' ? j.proxy : '',
+      // 同理：1.18.0 没有 headless 字段，而当时的默认是**有头**（要人工过验证码）→ false。
+      headless: j.headless === true,
     }
   } catch {
     return null
@@ -253,7 +260,9 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     // ② 磁盘记录（跨调用/跨进程）：同样三条判据
     const rec = await readRecord(file)
     if (rec && (await slotUsable(rec, proxy))) {
-      const slot: Slot = { key, record: rec, child: null, idleTimer: null, headless, proxy }
+      // headless 以**记录里的事实**为准，不是本次请求的参数：复用的是那个进程，
+      // 它到底是不是无头，只有它的启动记录说得清（接管态尤其如此）。
+      const slot: Slot = { key, record: rec, child: null, idleTimer: null, headless: rec.headless, proxy }
       slots.set(key, slot)
       armIdleTimer(slot, options.keepAliveMs)
       return { ...rec, reused: true }
@@ -297,6 +306,7 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     profileDir: userDataDir,
     startedAt: Date.now(),
     proxy,
+    headless,
   }
   const slot: Slot = { key, record, child, idleTimer: null, headless, proxy }
   slots.set(key, slot)
@@ -499,16 +509,31 @@ export async function shutdownAllQuickSearchChrome(stateDir?: string): Promise<v
   }
 }
 
-/** 单槽对外状态（doctor / 设置面板用）。三态 `state` 字段在 1B 的接管通道里补。 */
+/**
+ * 槽的三态。
+ *  - `'headless'`        无头实例在跑（常态：省资源、不弹窗）
+ *  - `'headed-takeover'` 有头实例在跑（撞了人机验证，切出来给人点）
+ *  - `'stopped'`         没在跑（空闲自毁 / 被关 / 崩了）
+ */
+export type QuickSearchSlotState = 'headless' | 'headed-takeover' | 'stopped'
+
+/** 单槽对外状态（doctor / 设置面板用）。 */
 export interface QuickSearchSlotStatus {
   key: ChromeSlotKey
   running: boolean
+  /** 三态；`running === false` 时恒为 `'stopped'`，其余两者由实例**实际**的启动模式决定。 */
+  state: QuickSearchSlotState
   pid?: number
   port?: number
   profileDir?: string
   /** 该槽当前实例的出口代理（`''` = 直连）。 */
   proxy: string
   headless: boolean
+}
+
+function stateOf(running: boolean, headless: boolean): QuickSearchSlotState {
+  if (!running) return 'stopped'
+  return headless ? 'headless' : 'headed-takeover'
 }
 
 export interface QuickSearchPoolStatus {
@@ -528,6 +553,7 @@ export function quickSearchChromeStatus(stateDir?: string): QuickSearchPoolStatu
     live.push({
       key: slot.key,
       running: true,
+      state: stateOf(true, slot.headless),
       pid: rec.pid,
       port: rec.port,
       profileDir: rec.profileDir,
@@ -536,4 +562,47 @@ export function quickSearchChromeStatus(stateDir?: string): QuickSearchPoolStatu
     })
   }
   return { running: live.length > 0, slots: live }
+}
+
+/**
+ * 单个槽的状态，**含 `'stopped'`**。
+ *
+ * 为什么不并进 `quickSearchChromeStatus().slots`：那里的契约是「只列在跑的槽」
+ * （1.18.0 的调用方靠 `slots.length === 0` 判断要不要收拾，rc.4 的单测也钉着这条）。
+ * 但 doctor 要问的恰恰是「这个槽现在什么状态」，包括「它没在跑」——所以单槽视图
+ * 会去**磁盘记录**里找线索（跨进程/上次宿主被杀都还在），读不到就只报 `stopped`。
+ */
+export async function quickSearchSlotStatus(
+  stateDir: string | undefined,
+  slotKey: ChromeSlotKey,
+): Promise<QuickSearchSlotStatus> {
+  const entry = slots.get(slotKey)
+  if (entry && isAlive(entry.record.pid)) {
+    const rec = entry.record
+    return {
+      key: slotKey,
+      running: true,
+      state: stateOf(true, entry.headless),
+      pid: rec.pid,
+      port: rec.port,
+      profileDir: rec.profileDir,
+      proxy: entry.proxy,
+      headless: entry.headless,
+    }
+  }
+
+  const rec = entry?.record ?? (await readRecord(statePathFor(stateDir, slotKey)))
+  if (!rec) return { key: slotKey, running: false, state: 'stopped', proxy: '', headless: false }
+
+  // 记录在、进程不在：把它**曾经**的样貌报出来，但 state 必须是 stopped
+  return {
+    key: slotKey,
+    running: false,
+    state: 'stopped',
+    pid: rec.pid,
+    port: rec.port,
+    profileDir: rec.profileDir,
+    proxy: (entry?.proxy ?? rec.proxy ?? ''),
+    headless: rec.headless,
+  }
 }
