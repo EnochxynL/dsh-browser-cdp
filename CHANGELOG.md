@@ -10,6 +10,54 @@
 
 # Changelog
 
+## 1.20.0-rc.9 (2026-11-30)
+
+**`headless` 落盘 + 槽的三态状态视图。**
+
+### 变更
+
+- `Record.headless` 新增并写进状态文件。跨进程看状态时「内存池里没有」不能推断成
+  「有头」——接管态是 1B 的一等状态，只能靠启动记录说清。
+- 读回兼容：1.18.0 的老状态文件没有该字段 → 解析为 `false`（当时的默认就是**有头**），
+  不是 `true`。
+- **复用时以记录为准，不按本次请求参数改写**：请求方要无头、但记录里那个进程是有头的，
+  状态就如实报 `headed-takeover`（报 `headless` 是在骗 doctor 和设置面板）。
+- `QuickSearchSlotState = 'headless' | 'headed-takeover' | 'stopped'`，`QuickSearchSlotStatus`
+  增加 `state`。池视图 `quickSearchChromeStatus().slots` **仍然只列在跑的槽**
+  （`stopped` 永远到不了这里）：`slots.length === 0` 是 1.18.0 调用方判断「要不要收拾」的依据，
+  rc.4 的单测也钉着这条，不为了三态美观去改契约。
+- 新增 `quickSearchSlotStatus(stateDir, slotKey)`：单槽视图，**含 `'stopped'`**，
+  会退到磁盘记录去翻（跨进程 / 上次宿主被杀都还在），报出它曾经的 `pid` / `port` /
+  `profileDir` / `proxy`。doctor 与「打开浏览器窗口」按钮要问的正是这个。
+
+### 验证
+
+- 新增 `tests/search-chrome-state.test.ts` 5 条（spawn 分流：node 走真 spawn 起替身进程当活 pid，
+  其余按 Chrome 打桩）：
+  - 无头 → 状态文件 `headless:true`、`state:'headless'`；
+  - 有头（不传 headless = 1.18.0 默认）→ `headless:false`、`state:'headed-takeover'`；
+  - 1.18.0 老记录无字段 → 解析为有头，且 `ensure({headless:true})` 复用时不改写、不重起（spawn 零调用）；
+  - 杀掉 pid → 池视图 `{running:false, slots:[]}`，单槽视图 `state:'stopped'` 且仍报得出曾经的
+    `pid`/`profileDir`；
+  - 接管之后状态文件 `headless` 翻成 `false`、`record.pid` 换成新实例，`state` 变 `headed-takeover`。
+- 既有 `tests/search-chrome-pool.test.ts` 的 `seedRecord` 增加 `headless` 参数（默认 `false`）：
+  「两槽各带 key/proxy/headless」那条左槽显式写 `headless:true`，因为复用现在以记录为准。
+- 全量 1570 passed / 15 skipped（rc.8 的 1565 + 本 rc 新增 5；既有 pool 用例只是形参变，条数不变）。
+
+### 打包说明（同 rc.8）
+
+`quickSearchSlotStatus` / `quickSearchChromeStatus` 的 `state` 同样**不在** `lib/index.js` 里：
+`src/index.ts` 至今没有再导出 quick-search 那套 API，没有调用方，tsdown 一律摇掉
+（`grep -c quickSearchSlotStatus lib/index.js` = 0 属正常）。本 rc 的证据在 `src/` + 单测；
+对外出口统一在 rc.12（task_1B.5）一次性补。
+
+### 过程失误（记录在案）
+
+rc.8 只改了 `package.json`，漏了 `dsh-plugin.json` 与 `src/client/build.ts` 的
+`CLIENT_BUILD`——`tests/manifest.test.ts` 的 lockstep 断言当场抓住。仓里本就有
+`node scripts/bump.mjs <version>` 一次性写这三处，**rc 的版本号一律走它**，别手改。
+rc.8 的 tgz 因此内嵌了 `dsh-plugin.json@rc.7`；该 tgz 未发布、不回流，由 rc.9 覆盖。
+
 ## 1.20.0-rc.8 (2026-11-30)
 
 **有头接管：无头实例撞人机验证时，同 profile 换可见窗口重起 —— Phase 1B 开始。**
