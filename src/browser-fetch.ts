@@ -32,7 +32,7 @@ import { defaultLauncherStatePath } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
 import { CdpClient } from './worker/cdp-client.ts'
 import { HUMAN_CHECK_PROBE } from './captcha.ts'
-import { ensureQuickSearchChrome, type ChromeSlotKey } from './search-chrome.ts'
+import { ensureQuickSearchChrome, escalateQuickSearchChromeToHeaded, type ChromeSlotKey } from './search-chrome.ts'
 
 // ── contract ─────────────────────────────────────────────────────────────────
 
@@ -91,6 +91,11 @@ export interface FetchRenderedRequest {
     slotKey?: ChromeSlotKey
     /** 该槽的出口代理（`''` = 直连）；换值会在下次取用时杀旧建新。 */
     proxy?: string
+    /**
+     * 撞人机验证时是否允许升级成有头窗口重试。**默认 true**。
+     * 设 false = 只返回 `bot-wall` 错误，绝不弹窗（无人值守/批量场景用）。
+     */
+    allowHeadedTakeover?: boolean
   }
 }
 
@@ -142,6 +147,8 @@ export type BrowserFetchErrorCode =
   | 'no-browser'
   | 'nav-failed'
   | 'timeout'
+  /** 人机验证墙：接管重试之后仍然撞上（或接管被显式关掉）。文案里带 URL 与下一步指引。 */
+  | 'bot-wall'
 
 export interface FetchRenderedErr {
   ok: false
@@ -401,6 +408,8 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       let lastTargetId: string | null = null
       /** 1.18.0：本次调用若由 quickSearch 起浏览器，记下它以便 runtime 如实上报。 */
       let quickEndpoint: { pid: number; port: number; profileDir: string } | null = null
+      /** 本次调用是否已经为过人机验证做过一次有头接管（决定 bot-wall 的文案）。 */
+      let tookOver = false
       for (let attempt = 0; attempt < 2; attempt++) {
         let wsUrl = await resolveEndpoint()
         if (wsUrl === null && req.quickSearch) {
@@ -426,7 +435,35 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
         } catch (error) {
           last = err('nav-failed', error instanceof Error ? error.message : String(error))
         }
-        if (last.ok === true) return finish(last)
+        if (last.ok === true) {
+          // 1.20.0（rc.10）：默认无头起步；撞上人机验证就**换有头窗口重来一次**。
+          // 无头是根本过不去验证码的——不是重试能解决的事，必须换个可见窗口让人点。
+          const wallKind = last.humanCheck?.detected === true ? (last.humanCheck.kind ?? 'captcha') : null
+          if (wallKind !== null && req.quickSearch === true) {
+            const qsOpts = req.quickSearchOptions ?? {}
+            const allowTakeover = qsOpts.allowHeadedTakeover !== false
+            if (attempt === 0 && allowTakeover && quickEndpoint !== null) {
+              const escalated = await escalateQuickSearchChromeToHeaded(deps.stateDir, qsOpts.slotKey, {
+                ...(qsOpts.keepAliveMs !== undefined ? { keepAliveMs: qsOpts.keepAliveMs } : {}),
+                ...(qsOpts.chromePath !== undefined ? { chromePath: qsOpts.chromePath } : {}),
+              })
+              if (escalated.ok) {
+                tookOver = true
+                lastPid = escalated.pid ?? lastPid
+                lastPort = escalated.port ?? lastPort
+                quickEndpoint = {
+                  pid: escalated.pid ?? -1,
+                  port: escalated.port ?? -1,
+                  profileDir: escalated.profileDir ?? '',
+                }
+                // 下一轮重连：quickSearch 分支会复用刚升级好的有头实例
+                continue
+              }
+            }
+            return finish(err('bot-wall', botWallMessage(req.url, wallKind, allowTakeover, tookOver)))
+          }
+          return finish(last)
+        }
         const code = last.error.code
         // nav-failed covers connect-level deaths; retry once with a fresh endpoint.
         if (code !== 'nav-failed' || attempt === 1 || signal?.aborted) return finish(last)
@@ -486,6 +523,26 @@ async function appendTrace(line: Record<string, unknown>): Promise<void> {
       await fsp.writeFile(logPath, lines.join('\n') + '\n', 'utf8')
     } catch { /* tracing must never break the fetch */ }
   }
+
+/**
+ * 人机验证墙的失败文案。
+ *
+ * 必须带三样：命中的 URL（用户要知道是哪个引擎/页面卡住）、验证类型（决定是拖滑块还是点复选框）、
+ * 以及**下一步该做什么**。这条文案会原样进 union-search 的引擎失败原因，是用户唯一能看到的东西。
+ */
+function botWallMessage(url: string, kind: string, takeoverAllowed: boolean, tookOver: boolean): string {
+  const where = String(url).slice(0, 120)
+  if (!takeoverAllowed) {
+    return `人机验证（${kind}）拦住了 ${where}：allowHeadedTakeover=false，未切换到可见窗口。`
+      + '想让人工过验证码就把该开关打开（默认开），或在本机浏览器里访问该页面后再重试。'
+  }
+  if (tookOver) {
+    return `人机验证（${kind}）拦住了 ${where}：已换成有头窗口重试仍未通过。`
+      + '请在弹出的浏览器窗口里完成验证（点复选框/拖滑块），然后重新发起这次搜索。'
+  }
+  return `人机验证（${kind}）拦住了 ${where}：无法切换到有头窗口（没有可升级的 quick-search 实例）。`
+    + '检查 quickSearch 是否启用、代理是否可用，或在本机浏览器里人工过验证后重试。'
+}
 
 function err(code: BrowserFetchErrorCode, message: string): FetchRenderedErr {
   return { ok: false, error: { code, message: message.slice(0, 300) } }

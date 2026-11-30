@@ -178,8 +178,8 @@ describe('Record.headless 落盘 + 三态（task_1B.2）', () => {
     captured.announce.wsUrl = await fakeCdp()
     await livePid()
 
-    // 不传 headless = 1.18.0 的默认（有头，人工过验证码）
-    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', keepAliveMs: 0 })
+    // 1.20.0 起默认无头，这里显式 headless:false（= 1.18.0 的老行为：一上来就有头）
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', headless: false, keepAliveMs: 0 })
 
     const record = JSON.parse(await readFile(statePathFor(dir, 'direct'), 'utf8')) as { headless: boolean }
     expect(record.headless).toBe(false)

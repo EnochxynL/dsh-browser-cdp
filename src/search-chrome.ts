@@ -58,8 +58,20 @@ export interface QuickSearchOptions {
   chromePath?: string
   /** 额外 Chrome 参数（走 buildLaunchArgs 的 blocked 过滤）。 */
   chromeArgs?: string
-  /** 无头模式；默认 false——搜索要能人工过验证码，必须是可见窗口。 */
+  /**
+   * 无头模式。**默认 true**（1.20.0 起）：无头省资源、不弹窗，撞上人机验证再由
+   * 接管通道换成可见窗口（见 `escalateQuickSearchChromeToHeaded`）。
+   * 传 `false` = 一上来就有头（1.18.0 的老行为）。
+   */
   headless?: boolean
+  /**
+   * 撞人机验证时是否允许升级成有头窗口。**默认 true**。
+   *
+   * 注意：这个开关**不由 `ensureQuickSearchChrome` 消费**——ensure 只管起/复用进程，
+   * 它看不到页面。真正判定墙的是 `browser-fetch`（`HUMAN_CHECK_PROBE`），由它读取本字段
+   * 决定「接管重试」还是「直接报 bot-wall」。放在这里是因为它属于 quickSearch 通道的选项袋。
+   */
+  allowHeadedTakeover?: boolean
   /** 状态目录覆盖（测试用）；默认 resolveEgoStateDir()。 */
   stateDir?: string
 }
@@ -241,7 +253,9 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
   const stateDir = options.stateDir
   const key = options.slotKey ?? DEFAULT_SLOT_KEY
   const proxy = (options.proxy ?? '').trim()
-  const headless = options.headless === true
+  // 1.20.0（rc.10）起默认**无头**：启动快、不弹窗；人机验证交给接管通道。
+  // 想一上来就有头（1.18.0 老行为）显式传 `headless: false`。
+  const headless = options.headless !== false
   const file = statePathFor(stateDir, key)
   const reuse = options.reuse !== false
 

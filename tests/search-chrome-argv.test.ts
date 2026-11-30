@@ -132,11 +132,21 @@ describe('ensure → spawn 的 proxy/headless 传递（task_1.8）', () => {
     expect(record.profileDir).toContain('search-profile-proxy')
   })
 
-  it('headless 缺省 → 不加 --headless（有头窗口，供人工过验证码）', async () => {
+  it('headless 缺省 → 默认**加** --headless=new（1.20.0 起默认无头，撞墙再有头接管）', async () => {
     const dir = await tempStateDir()
     captured.announce.wsUrl = await fakeCdp()
 
     await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+
+    const argv = captured.calls[0]!.args
+    expect(argv).toContain('--headless=new')
+  })
+
+  it('headless:false → 不加 --headless（1.18.0 老行为：一上来就有头）', async () => {
+    const dir = await tempStateDir()
+    captured.announce.wsUrl = await fakeCdp()
+
+    await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', headless: false, keepAliveMs: 0 })
 
     const argv = captured.calls[0]!.args
     expect(argv.filter((arg) => arg.startsWith('--headless'))).toEqual([])

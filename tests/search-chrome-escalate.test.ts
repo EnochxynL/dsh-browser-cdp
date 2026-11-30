@@ -175,7 +175,14 @@ describe('escalateQuickSearchChromeToHeaded（task_1B.1）', () => {
     const dir = await tempStateDir()
     captured.announce.wsUrl = await fakeCdp()
 
-    const headed = await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+    // headless:false = 一上来就有头（1.20.0 起默认无头，所以这里必须显式关掉）
+    const headed = await ensureQuickSearchChrome({
+      stateDir: dir,
+      slotKey: 'direct',
+      proxy: '',
+      headless: false,
+      keepAliveMs: 0,
+    })
     expect(captured.calls).toHaveLength(1)
 
     const result = await escalateQuickSearchChromeToHeaded(dir, 'direct', { keepAliveMs: 0 })
