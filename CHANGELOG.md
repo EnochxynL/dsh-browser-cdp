@@ -10,6 +10,48 @@
 
 # Changelog
 
+## 1.18.0 (2026-11-30)
+
+**快速搜索专用 Chrome（`quickSearch` flag）—— 补上 ego-cli 通道缺失的那条连接通路。**
+
+### 问题（真机事故定位）
+
+browser-fetch 的架构前提是「存在一个可 CDP 连接的浏览器」，而 **ego-cli 通道
+（1.16+ 默认激活）不暴露 CDP、不写 browser.json**。结果是所有 `*_browser` 搜索引擎
+在 ego-cli 下必然报 `no-browser`——与风控无关，是**通道不可达**。
+此前 3171 那个 Chrome 恰好一直活着，把这个问题掩盖了整整一天。
+
+**实测证伪「ego-cli 能力不足」**：`bcdp_js` 在真实百度 SERP 上取到
+`count:10 / len:1,092,918 / mu 属性 / 零验证码`——ego-cli 完全够用，
+缺的是连接层通路，不是能力。
+
+### 新增
+
+- **`src/search-chrome.ts`**：快速搜索专用 Chrome。
+  - **独立 profile**（`<stateDir>/search-profile`）+ 独立状态文件，**不碰单例槽位**
+    （`launchLocalBrowser` 会替换用户正在用的受管浏览器，这里刻意不复用）。
+  - 端口 0 由系统分配，从 stderr 的 `DevTools listening on ws://...` 读回。
+  - 空闲 90s 自毁（`keepAliveMs` 可调，0 = 不自动关）。
+  - 单飞幂等：同一时刻只起一个，并发复用；pid 活 ≠ CDP 活，还要 `/json/version` 应答才算。
+- **`FetchRenderedRequest.quickSearch`**：端点不可达时按 flag 拉起临时 Chrome。
+  默认 `false`——不主动起进程。
+- `quickSearchOptions`：`chromePath` / `chromeArgs` / `headless` / `keepAliveMs`。
+- `runtime` 如实区分：quickSearch 起的临时 Chrome 报自己的 profile/pid/port。
+
+### 刻意的取舍
+
+临时 Chrome **不带用户登录态**（独立 profile）。搜索 SERP 不需要登录，且避免把自动化
+指纹挂到用户账号上；需要登录态的抓取仍走 ego-LITE 通道（同时存在时）。
+
+### 真机验证
+
+```
+RUN_QUICKSEARCH_SMOKE=1 vitest run tests/quicksearch-smoke.test.ts
+elapsed: 2.4-4.2s | statusCode 200 | htmlBytes 1.4MB
+c-container: 11-13 个 | humanCheck false | 独立 search-profile
+```
+全量 1491 passed（+1 smoke，默认 skip，需环境变量开启）。
+
 ## 1.17.0 (2026-11-30)
 
 **正式版收口：运行时身份披露（缺陷 #6#7 —— 「弹的到底是不是 ego」之争的根治）。**

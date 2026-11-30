@@ -32,6 +32,7 @@ import { defaultLauncherStatePath } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
 import { CdpClient } from './worker/cdp-client.ts'
 import { HUMAN_CHECK_PROBE } from './captcha.ts'
+import { ensureQuickSearchChrome } from './search-chrome.ts'
 
 // ── contract ─────────────────────────────────────────────────────────────────
 
@@ -59,6 +60,27 @@ export interface FetchRenderedRequest {
    * the ring self-overwrites; keep trace off in steady state.
    */
   trace?: boolean
+  /**
+   * 1.18.0: 端点不可达时，按需拉起一个**独立 profile 的临时 Chrome** 来跑这次抓取
+   * （`src/search-chrome.ts`），用完按 keepAlive 自毁。
+   *
+   * 为什么需要：ego-cli 通道（1.16+ 默认激活）不暴露 CDP、不写 browser.json，
+   * 而本服务的架构前提是「有一个可 CDP 连的浏览器」——两者不是同一条路。实测
+   * ego-cli 本身完全能取到 1MB 完整 SERP DOM，所以这是**连接层缺通路**，不是
+   * 能力不足。此 flag 就是补上那条通路的开关。
+   *
+   * 代价（刻意接受）：临时 Chrome 用独立 profile，**不带用户登录态**——
+   * 搜索 SERP 不需要登录，且避免把自动化指纹挂到用户账号上。
+   * 默认 false：不主动起进程，只在用户显式要求快速搜索时启用。
+   */
+  quickSearch?: boolean
+  /** quickSearch 的额外参数（chromePath / chromeArgs / headless / keepAliveMs）。 */
+  quickSearchOptions?: {
+    chromePath?: string
+    chromeArgs?: string
+    headless?: boolean
+    keepAliveMs?: number
+  }
 }
 
 /** Ring capacity for the opt-in browser-fetch trace log (1.17.0). */
@@ -238,6 +260,8 @@ export function createMainEndpointResolver(env: NodeJS.ProcessEnv = process.env)
 export interface BrowserFetchDeps {
   resolveEndpoint?: () => Promise<string | null>
   connect?: ConnectFn
+  /** 1.18.0：quickSearch 的临时 Chrome 状态目录（测试隔离用）；默认 resolveEgoStateDir()。 */
+  stateDir?: string
 }
 
 export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserFetchService {
@@ -364,9 +388,26 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       let lastPort: number | null = null
       let lastPid: number | null = null
       let lastTargetId: string | null = null
+      /** 1.18.0：本次调用若由 quickSearch 起浏览器，记下它以便 runtime 如实上报。 */
+      let quickEndpoint: { pid: number; port: number; profileDir: string } | null = null
       for (let attempt = 0; attempt < 2; attempt++) {
-        const wsUrl = await resolveEndpoint()
-        if (wsUrl === null) return err('no-browser', 'no live browser endpoint (state files unprobed) — start the agent browser first')
+        let wsUrl = await resolveEndpoint()
+        if (wsUrl === null && req.quickSearch) {
+          // 1.18.0：ego-cli 通道下没有可连的 CDP 端点。按 flag 拉起独立临时 Chrome。
+          try {
+            const ep = await ensureQuickSearchChrome({
+              ...(req.quickSearchOptions ?? {}),
+              ...(deps.stateDir !== undefined ? { stateDir: deps.stateDir } : {}),
+            })
+            wsUrl = ep.wsUrl
+            lastPid = ep.pid
+            lastPort = ep.port
+            quickEndpoint = { pid: ep.pid, port: ep.port, profileDir: ep.profileDir }
+          } catch (error) {
+            return finish(err('no-browser', `quick-search chrome could not start: ${error instanceof Error ? error.message : String(error)}`))
+          }
+        }
+        if (wsUrl === null) return err('no-browser', 'no live browser endpoint (state files unprobed) — start the agent browser first, or pass quickSearch:true to let the transport launch a temporary Chrome')
         const portMatch = wsUrl.match(/127\.0\.0\.1:(\d+)/)
         lastPort = portMatch ? Number(portMatch[1]) : null
         try {
@@ -386,8 +427,19 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
         if (result.ok) {
           // 1.17.0: runtime identity on every success — consumers surface it
           // so users know this was the ego-LITE Chrome, not their ego app.
-          const id = readBrowserIdentity()
-          result.runtime = { kind: 'ego-lite', profileDir: id.profileDir, pid: id.pid ?? lastPid, port: lastPort }
+          // 1.18.0: quickSearch 起的是**独立临时 Chrome**（自己的 profile），
+          // 与 ego-LITE 也是两回事——必须如实区分，否则又会误导用户。
+          if (quickEndpoint) {
+            result.runtime = {
+              kind: 'ego-lite',
+              profileDir: quickEndpoint.profileDir,
+              pid: quickEndpoint.pid,
+              port: quickEndpoint.port,
+            }
+          } else {
+            const id = readBrowserIdentity()
+            result.runtime = { kind: 'ego-lite', profileDir: id.profileDir, pid: id.pid ?? lastPid, port: lastPort }
+          }
         }
         if (req.trace) {
           const okLine = result.ok
