@@ -10,6 +10,23 @@
 
 # Changelog
 
+## 1.20.0-rc.2 (2026-11-30)
+
+**空闲自毁按槽计时（行为验证 rc）。**
+
+`armIdleTimer(slot, ms)` 已在 rc.1 随 Map 化落地（单例计时器无处安放），本 rc 交付的是
+**可验证的行为**：两槽各带自己的 keepAlive，先到期的只关自己。
+
+### 验证
+
+- 新增 2 条用例（`tests/search-chrome-pool.test.ts`，合计 12 条）：
+  - `direct` keepAlive 150ms / `proxy` 5000ms → `direct` 状态文件从**该槽自己的 stateDir**
+    消失、替身 pid 死亡；`proxy` 文件与进程都还在。
+    这条同时是 rc.1「计时器删错目录」修复的回归守卫：若退回默认目录删文件，临时目录里的
+    文件会残留，用例立刻红。
+  - `keepAliveMs <= 0` → 不自动关。
+- 全量 `npm test`：**1543 passed / 15 skipped**（rc.1 的 1541 + 新增 2），零回归。
+
 ## 1.20.0-rc.1 (2026-11-30)
 
 **快速搜索 Chrome 从单例改实例池（地基）。**

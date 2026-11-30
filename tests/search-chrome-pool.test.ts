@@ -220,3 +220,65 @@ describe('shutdownQuickSearchChrome 语义保持（1.18.0 兼容）', () => {
     expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(true)
   })
 })
+
+/**
+ * 1.20.0-rc.2 — task_1.4：空闲自毁**按槽**计时。
+ *
+ * 真定时器 + 短 keepAlive（150ms），不搞 fake timer：`shutdownSlot` 是 async（要 rm 状态文件），
+ * 假时钟管不到 fsp 的微任务，测出来的「已关闭」会早一拍。
+ */
+describe('按槽空闲计时（task_1.4）', () => {
+  const isPidAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'EPERM'
+    }
+  }
+
+  const waitUntil = async (check: () => Promise<boolean>, timeoutMs = 3_000): Promise<void> => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (await check()) return
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
+  }
+
+  it('两槽不同 keepAlive：先到期的只关自己', async () => {
+    const dir = await tempStateDir()
+    const direct = await seedRecord(dir, 'direct', '')
+    const proxy = await seedRecord(dir, 'proxy', 'http://p.example:9')
+
+    const a = await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 150 })
+    const b = await ensureQuickSearchChrome({
+      stateDir: dir,
+      slotKey: 'proxy',
+      proxy: 'http://p.example:9',
+      keepAliveMs: 5_000,
+    })
+    expect(a.reused).toBe(true)
+    expect(b.reused).toBe(true)
+
+    // 直连槽到期自毁；状态文件必须从**这个** stateDir 消失（不是默认目录）
+    await waitUntil(async () => !(await fileExists(statePathFor(dir, 'direct'))))
+
+    expect(isPidAlive(direct.pid)).toBe(false)
+    // 代理槽一根汗毛都不能少：文件在、进程在
+    expect(await fileExists(statePathFor(dir, 'proxy'))).toBe(true)
+    expect(isPidAlive(proxy.pid)).toBe(true)
+  })
+
+  it('keepAliveMs<=0 表示不自动关', async () => {
+    const dir = await tempStateDir()
+    const direct = await seedRecord(dir, 'direct', '')
+
+    const ep = await ensureQuickSearchChrome({ stateDir: dir, slotKey: 'direct', proxy: '', keepAliveMs: 0 })
+    expect(ep.reused).toBe(true)
+
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(isPidAlive(direct.pid)).toBe(true)
+    expect(await fileExists(statePathFor(dir, 'direct'))).toBe(true)
+  })
+})
