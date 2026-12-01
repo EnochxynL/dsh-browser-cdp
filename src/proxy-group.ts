@@ -263,3 +263,62 @@ export async function selectProxyFor(
     degradedReason: `no proxy can reach the ${purpose} endpoint (${candidates.map((c) => `${c.raw}: ${c.verdict}`).join('; ')})`,
   }
 }
+/** The three fields F2 adds to the config, as the selection code wants them. */
+export interface EgressProxyConfig {
+  proxyMode?: 'auto' | 'proxy' | 'direct'
+  proxyGroup?: readonly string[]
+  proxyProbeTimeoutMs?: number
+}
+
+/** What the caller needs to decide: a proxy (or direct), and whether that was a compromise. */
+export interface EgressProxyDecision {
+  ok: boolean
+  proxy: string | null
+  degraded: boolean
+  reason: string
+  candidate: ProxyCandidate | null
+}
+
+/**
+ * Apply `proxyMode` on top of `selectProxyFor`.
+ *
+ *   direct → never a proxy, no probe, never degraded (it is what was asked for)
+ *   auto   → use one when it works; degrade to direct WITH a reason
+ *   proxy  → a candidate is mandatory: `ok: false` when none works, never silent
+ *
+ * The hard gate (baidu/360 families) and the engine default table live upstream
+ * in `browserEgress`; this function only decides within the group it is given.
+ */
+export async function selectEgressProxy(
+  config: EgressProxyConfig,
+  purpose: 'domestic' | 'overseas',
+  opts: { timeoutMs?: number; cacheMs?: number; deps?: ProbeDeps; nowMs?: number } = {},
+): Promise<EgressProxyDecision> {
+  const mode = config?.proxyMode === 'proxy' || config?.proxyMode === 'direct' ? config.proxyMode : 'auto'
+  if (mode === 'direct') {
+    return { ok: true, proxy: null, degraded: false, reason: 'proxyMode=direct: never use a proxy', candidate: null }
+  }
+  const selection = await selectProxyFor(purpose, config?.proxyGroup ?? [], {
+    ...opts,
+    timeoutMs: opts.timeoutMs ?? config?.proxyProbeTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+  })
+  if (selection.proxy !== null) {
+    return { ok: true, proxy: selection.proxy, degraded: false, reason: '', candidate: selection.candidate }
+  }
+  if (mode === 'proxy') {
+    return {
+      ok: false,
+      proxy: null,
+      degraded: true,
+      reason: `proxyMode=proxy but no usable proxy: ${selection.degradedReason}`,
+      candidate: null,
+    }
+  }
+  return {
+    ok: true,
+    proxy: null,
+    degraded: selection.degraded,
+    reason: selection.degraded ? `degraded to direct: ${selection.degradedReason}` : selection.degradedReason,
+    candidate: null,
+  }
+}
