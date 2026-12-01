@@ -40,6 +40,15 @@ export interface FetchRenderedRequest {
   url: string
   /** 'load' (default) waits for Page.loadEventFired; 'idle' adds a settle window. */
   waitUntil?: 'load' | 'idle'
+  /**
+   * 等地址真的变了再收工（1.20.0-rc.17）。
+   *
+   * 为什么必须有它：Network.responseReceived 报的 Document URL **永远不含 fragment**
+   * （fragment 不发给服务器）。而 Brave 的跳转壳恰恰把载荷放在 fragment 里，且重定向发生在
+   * load **之后**（页面 JS 解密完才 location.replace）——只用 docUrl 会抓到壳本身，
+   * 看起来「没有跳转」。开启后改为轮询 location.href 直到它与请求地址不同。
+   */
+  waitForUrlChange?: boolean
   /** Server-side truncation budget; clamped to [1024, MAX_BYTES_LIMIT]. */
   maxBytes?: number
   /** Navigation+wait budget. Clamped to [1000, 60000]. */
@@ -371,6 +380,18 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       if (waited === 'timeout') return err('timeout', `page load exceeded ${budgetMs}ms`)
       if (req.waitUntil === 'idle') await sleep(IDLE_SETTLE_MS)
 
+      // 1.20.0-rc.17：跳转壳专用——load 之后再等地址变化（见 waitForUrlChange 注释）。
+      let settledUrl: string | null = null
+      if (req.waitForUrlChange === true) {
+        const deadline = Date.now() + Math.min(budgetMs, 15_000)
+        while (Date.now() < deadline) {
+          const cur = await client.call('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, sessionId, 5000) as { result?: { value?: unknown } }
+          const href = typeof cur?.result?.value === 'string' ? cur.result.value : ''
+          if (href !== '' && !href.startsWith('about:') && href !== req.url) { settledUrl = href; break }
+          await sleep(150)
+        }
+      }
+
       const evaluated = await client.call('Runtime.evaluate', {
         // 1.17.0: single round-trip grabs both the DOM and the humanCheck
         // probe result — no extra latency vs 1.16.0 (one evaluate, two values).
@@ -390,7 +411,7 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
       const truncated = Buffer.byteLength(html, 'utf8') > byteCap
       return {
         ok: true,
-        finalUrl: docUrl ?? req.url,
+        finalUrl: settledUrl ?? docUrl ?? req.url,
         statusCode,
         html: truncated ? clipUtf8(html, byteCap) : html,
         truncated,
@@ -569,6 +590,7 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
         url,
         // 只需要地址：等 load 是因为 location 在 load 之前一定已经变过，稳。
         waitUntil: 'load',
+        waitForUrlChange: true,
         maxBytes: 4096,
         timeoutMs,
         quickSearch: req.quickSearch === true,

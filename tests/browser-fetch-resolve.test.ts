@@ -30,7 +30,12 @@ function fakeConnect(opts: FakeOpts) {
         if (i >= 0) l.splice(i, 1)
       }
     },
-    async call(method: string) {
+    async call(method: string, params?: { expression?: string }) {
+      // rc.18：resolveUrl 会轮询 location.href 等地址变化（fragment 不在 Network 事件里）。
+      // 地址第一次被问就返回「已跳转」，好让用例跑在毫秒级而不是等满 15 s。
+      if (method === 'Runtime.evaluate' && String(params?.expression ?? '').includes('location.href')) {
+        return { result: { value: opts.finalUrl } }
+      }
       switch (method) {
         case 'Target.createTarget': return { targetId: 't1' }
         case 'Target.attachToTarget': return { sessionId: 's1' }
@@ -76,7 +81,8 @@ describe('resolveUrl（跳转壳解析）', () => {
   })
 
   it('地址没变 → no-redirect（它是普通页，不是壳）', async () => {
-    const out = await svc({ finalUrl: SHELL }).resolveUrl({ url: SHELL })
+    // 关键：Location 轮询会把「地址没变」如实报回来，不会把壳当成跳转结果。
+    const out = await svc({ finalUrl: SHELL }).resolveUrl({ url: SHELL, timeoutMs: 1500 })
     expect(out.ok).toBe(false)
     if (out.ok === false) {
       expect(out.error.code).toBe('no-redirect')
