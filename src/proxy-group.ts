@@ -104,31 +104,55 @@ export async function getThroughProxy(proxy: string, target: string, timeoutMs =
       headers: { host: authority },
       timeout: timeoutMs,
     })
+    // Hard watchdog. Every event this probe waits on can go silent: a tunnel can
+    // answer 200 and then close without a single byte of response, which fires
+    // neither `data` nor `error` nor a socket timeout. Real case 2026-12-01:
+    // baidu through 127.0.0.1:30987 did exactly that — the promise never settled,
+    // so `probeProxyGroup` hung and slot resolution never returned. A probe MUST
+    // settle, so the watchdog destroys the tunnel and reports a timeout.
+    let tunnel: { destroy: () => void } | null = null
+    const hardTimer = setTimeout(() => {
+      try { tunnel?.destroy() } catch { /* ignore */ }
+      finish({ code: 0, ms: Date.now() - started, error: 'Operation timed out' })
+    }, timeoutMs + 250)
+    const settle = (attempt: ProbeAttempt) => {
+      clearTimeout(hardTimer)
+      finish(attempt)
+    }
+    // NOTE: `req` emits 'close' the moment the tunnel is established and the socket
+    // is handed over, so a close BEFORE 'connect' means "no tunnel", and a close
+    // after it means nothing at all — the tunnel's own events take over from there.
+    let connected = false
     req.on('connect', (res, socket) => {
+      connected = true
       if (res.statusCode !== 200) {
-        finish({ code: 0, ms: Date.now() - started, error: `CONNECT tunnel failed, response ${res.statusCode}` })
+        settle({ code: 0, ms: Date.now() - started, error: `CONNECT tunnel failed, response ${res.statusCode}` })
         socket.destroy()
         return
       }
       const tls = tlsConnect({ socket, servername: targetUrl.hostname })
       tls.setTimeout(timeoutMs, () => {
         tls.destroy()
-        finish({ code: 0, ms: Date.now() - started, error: 'Operation timed out' })
+        settle({ code: 0, ms: Date.now() - started, error: 'Operation timed out' })
       })
       tls.on('secureConnect', () => {
         tls.write(`GET ${targetUrl.pathname || '/'} HTTP/1.1\r\nHost: ${targetUrl.host}\r\nUser-Agent: dsh-browser-cdp proxy probe\r\nAccept: */*\r\nConnection: close\r\n\r\n`)
       })
       tls.on('data', (chunk) => {
         const matched = /^HTTP\/1\.[01] (\d{3})/.exec(chunk.toString('latin1'))
-        if (matched) finish({ code: Number(matched[1]), ms: Date.now() - started })
+        if (matched) settle({ code: Number(matched[1]), ms: Date.now() - started })
       })
-      tls.on('error', (error) => finish({ code: 0, ms: Date.now() - started, error: error.message }))
+      tls.on('error', (error) => settle({ code: 0, ms: Date.now() - started, error: error.message }))
+      // A tunnel that ends without a parseable status line must still settle.
+      tls.on('end', () => settle({ code: 0, ms: Date.now() - started, error: 'tunnel closed before a response' }))
+      tls.on('close', () => settle({ code: 0, ms: Date.now() - started, error: 'tunnel closed before a response' }))
     })
     req.on('timeout', () => {
       req.destroy()
       finish({ code: 0, ms: Date.now() - started, error: 'Operation timed out' })
     })
-    req.on('error', (error) => finish({ code: 0, ms: Date.now() - started, error: error.message }))
+    req.on('error', (error) => settle({ code: 0, ms: Date.now() - started, error: error.message }))
+    req.on('close', () => { if (!connected) settle({ code: 0, ms: Date.now() - started, error: 'connection closed before CONNECT response' }) })
     req.end()
   })
 }
