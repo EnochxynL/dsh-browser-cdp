@@ -1,3 +1,13 @@
+## 1.21.0-rc.6 (2026-12-01)
+
+**Cookie 库第 6 步：零泄露安全门。**
+
+- 新增 `tests/cookie-vault-leak.test.ts`：**静态**断言模块源码里没有一处 `console.*` / `logger.*`；
+  **动态**跑完整生命周期（写库 → 合并 → 按域取 → 盘点 → 清理 → 删域）并捕获全部 console 输出，
+  金丝雀值不得出现。
+- 第三层：`upsertCookies` / `purgeExpired` / `removeDomain` / `listDomains` 这些「摘要型」返回值
+  逐个 `JSON.stringify` 断言不含值（值只允许存在于 `readVault` / `getCookiesForDomain` 这对注入通道里）。
+
 ## 1.21.0-rc.5 (2026-12-01)
 
 **Cookie 库第 5 步：清理与盘点。**
