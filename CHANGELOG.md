@@ -1,3 +1,12 @@
+## 1.21.0-rc.1 (2026-12-01)
+
+**Cookie 库（F3）第 1 步：数据模型定型。**
+
+- 新增 `src/cookie-vault.ts`：`VaultCookie`（对齐 CDP `Network.Cookie`，多 `source` / `capturedAt`）、
+  `VaultDomain`、`CookieVault`（`version: 1` + 按域分桶）。
+- 文件头写死两条纪律：值永不进日志/错误/返回值；缺文件、空文件、坏 JSON 一律读成空库，不抛。
+- `VAULT_VERSION` 是唯一理解的 schema 版本。
+
 ## 1.20.0 (2026-12-01)
 
 **quickSearch 实例池收口：按出口分槽复用、按档位有头、跨插件服务面上线。**
