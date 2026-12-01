@@ -1,3 +1,11 @@
+## 1.21.0-rc.11 (2026-12-01)
+
+**Cookie 桥第 4 步：`bridgeCookies` 一步到位。**
+
+- `bridgeCookies(source, target)`：抓进库 → 从库注入，一步；两半仍各自可用（先抓一次、再注入多个目标是常见用法）。
+- 失败语义分明：抓失败 → `captured: 0` 且**不碰**目标；注入失败 → 仍回报 `captured`，方便判断「库里有没有货」。
+- 3 条单测（假的 source/target 对 + 真文件库）。
+
 ## 1.21.0-rc.10 (2026-12-01)
 
 **Cookie 桥第 3 步：`injectCookiesFromVault` —— 从库注入。**
