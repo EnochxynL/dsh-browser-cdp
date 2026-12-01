@@ -808,6 +808,103 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   return env
 }
 
+// ── egress Phase 4 / task_4.3: doctor 的两行体检 ────────────────────────────
+/**
+ * 「托管浏览器现在到底走不走代理」——一句话说清，含**来源**。
+ *
+ * doctor 的价值在于回答「我以为配了，为什么没生效」。所以这行必须同时给出：
+ * 生效值、来源（settings / 用户环境变量 / 都没配）、以及"下次冷启动生效"这个时间点。
+ * 用户环境变量覆盖设置是**有意**的逃生门（与 chromePath / chromeArgs 同一条规则），
+ * 但覆盖发生时必须喊出来，否则设置面板上那个值看起来像被吃掉了。
+ */
+export function describeBrowserProxy(cfg: { browserProxy?: string }, env: NodeJS.ProcessEnv = process.env): string {
+  const configured = typeof cfg.browserProxy === 'string' ? cfg.browserProxy.trim() : ''
+  const rawEnv = typeof env.EGO_LINUX_PROXY === 'string' ? env.EGO_LINUX_PROXY.trim() : ''
+  const fromEnv = rawEnv !== '' ? rawEnv : undefined
+  const fromCfg = configured !== '' ? configured : undefined
+  const effective = fromEnv ?? fromCfg
+  if (effective === undefined) {
+    return 'browser proxy: (direct) — nothing configured; --proxy-server in chromeArgs is filtered on purpose, '
+      + 'set the browserProxy field (or EGO_LINUX_PROXY) to route the managed browser'
+  }
+  const source = fromEnv === undefined
+    ? 'settings'
+    : fromCfg !== undefined && fromCfg !== fromEnv
+      ? `user env EGO_LINUX_PROXY, OVERRIDES settings ${fromCfg}`
+      : 'user env EGO_LINUX_PROXY'
+  return `browser proxy: ${effective} (source: ${source}) → --proxy-server + loopback/private bypass on the next browser cold start`
+}
+
+/**
+ * 从 ctx 上取回 quick-search 服务（doctor 专用）。
+ *
+ * 为什么不去闭包里抓 createQuickSearchService() 的实例：provide() 发生在 apply()，
+ * 而工具注册在另一个作用域里。走 ctx 是**唯一**诚实的方式——服务没 provide 时说明宿主
+ * 面真的不存在，此时 doctor 应该报「拿不到」，而不是凭空显示三行停摆的槽。
+ * 形状校验也在这里做：旧版宿主可能 provide 一个字段更少的实现（契约只增不改，但 doctor
+ * 不能假设），形状不符就当「没有」。
+ */
+export function quickSearchServiceFrom(ctx: unknown): import('./quick-search-service.ts').QuickSearchService | undefined {
+  const get = (ctx as { get?: (name: string) => unknown } | null | undefined)?.get
+  if (typeof get !== 'function') return undefined
+  let svc: unknown
+  try {
+    svc = get.call(ctx, QUICK_SEARCH_SERVICE_NAME)
+  } catch {
+    return undefined
+  }
+  const candidate = svc as { pool?: unknown; slot?: unknown; revertAfterSuccesses?: unknown } | undefined
+  if (!candidate || typeof candidate.pool !== 'function' || typeof candidate.slot !== 'function') return undefined
+  if (typeof candidate.revertAfterSuccesses !== 'number') return undefined
+  return svc as import('./quick-search-service.ts').QuickSearchService
+}
+/**
+ * doctor 的两行 egress 体检合在一起（browser proxy / quick-search slots）。
+ *
+ * 单独成一函数而不是在 doctor 里连写两行：这样「体检内容」可以被测，doctor 里只剩一次调用，
+ * 而 tsc 保证那次调用的入参形状。ctx 只用来取服务——见 quickSearchServiceFrom。
+ */
+export async function egressDoctorLines(
+  cfg: { browserProxy?: string },
+  ctx: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string[]> {
+  const svc = quickSearchServiceFrom(ctx)
+  return [
+    describeBrowserProxy(cfg, env),
+    svc ? await describeQuickSearchPool(svc) : 'quick-search slots: (browser-quick-search service not provided on this host)',
+  ]
+}
+/**
+ * 实例池逐槽状态：**含没在跑的槽**（doctor 要的恰恰是"为什么它没跑/为什么还开着"）。
+ *
+ * 键面 = 固定两槽（direct / proxy，恒定报出，stopped 也报）+ 池里出现的 engine:<id> 槽
+ * （那些是调用方临时建的，只有真起过才存在于内存/磁盘）。顺序固定，便于贴进 issue 对比。
+ */
+export async function describeQuickSearchPool(
+  svc: Pick<import('./quick-search-service.ts').QuickSearchService, 'pool' | 'slot' | 'revertAfterSuccesses'>,
+): Promise<string> {
+  const pool = svc.pool()
+  const keys: string[] = ['direct', 'proxy']
+  for (const s of pool.slots) if (!keys.includes(s.key)) keys.push(s.key)
+  const rows: string[] = []
+  for (const key of keys) {
+    const st = await svc.slot(key as Parameters<typeof svc.slot>[0])
+    if (st.state === 'stopped') {
+      // 引擎槽只在真起过之后才有意义；stopped 的引擎槽只报"曾经有记录"，
+      // 否则 doctor 会被一堆从未使用过的键刷屏。
+      if (key === 'direct' || key === 'proxy') rows.push(`${key}: stopped`)
+      continue
+    }
+    const exit = st.proxy === '' ? 'direct' : st.proxy
+    rows.push(
+      `${key}: ${st.state} pid=${st.pid} port=${st.port} egress=${exit}`
+      + (st.headless ? '' : ` (headed; ${st.successStreak}/${svc.revertAfterSuccesses} successful calls → auto-revert)`),
+    )
+  }
+  return `quick-search slots: ${pool.running ? `${pool.slots.length} running` : 'none running'} | ${rows.join(' · ')}`
+}
+
 /**
  * The channel that owns routing right now: `resolveEffectiveLink` over the
  * CURRENT config (activation first, sequence order as the visible fallback),
@@ -6065,6 +6162,11 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
           && !chrArgs.some((a) => a === '--no-sandbox' || a === '--no-sandbox=true')
         const effArgs = autoNoSandbox ? ['--no-sandbox', ...chrArgs] : chrArgs
         lines.push(`chromeArgs (effective, next cold start): ${effArgs.length ? effArgs.join(' ') : '(none)'}${autoNoSandbox ? ' (--no-sandbox auto-added: running as root)' : ''}`)
+        // egress task_4.3 — the two questions "did my proxy take?" and "why is that
+        // window still open?" both used to require reading source. Report the
+        // effective value WITH its source, then the pool slot by slot.
+        lines.push(describeBrowserProxy(cfg))
+        lines.push(...await egressDoctorLines(cfg, ctx))
         // state dir + runtime state
         const isWin = process.platform === 'win32'
         const e = process.env
