@@ -10,6 +10,34 @@
 
 # Changelog
 
+## 1.20.0-rc.14 (2026-12-01)
+
+**Phase 4 开工：托管浏览器有了自己的代理字段（`config.browserProxy`）。**
+
+### 为什么它必须是一个独立字段
+
+`--proxy-server` 早在 1.19.0 就被写进 `CHROME_BLOCKED`——用户从 `chromeArgs` 塞进去会被过滤掉，
+因为绕过代理口径的旁路会同时绕掉 loopback/私网 bypass 串（`config.ts` 的注释写着该走 `EGO_LINUX_PROXY`）。
+但直到 rc.13，**这个 env 只能由用户自己 export**：插件侧没有任何字段能把它填上。
+于是「浏览器走代理」这件事在插件里根本不可配置，只能靠外部手脚。
+
+### 本 rc 落地
+
+- `config.browserProxy`（`z.string()`，volatile，带 description）：`host:port` 或 `http://host:port`，空 = 直连。
+  `resolveConfig` 里**统一 trim**——多余空格会让 `--proxy-server=…` 整串被当成畸形 proxy spec，
+  而 Chrome 不报错、只是每个请求都失败，这种失败最难查。
+- `ResolvedConfig.browserProxy` + `EgoRuntimeConfig` 的结构镜像 + settings bridge 的 live getter（面板改完立刻生效）。
+- gateway 的 `set` 白名单加 `browserProxy`：**不加就静默丢弃写入**（面板回显旧值、日志干净得像成功）。
+  顺手把白名单判据抽成 `isWritableConfigKey()` 并对它加测试，`browserHeaded` 明确断言**不可写**
+  （有头是运行时接管，不是静态开关——这是 1.20.0 的一贯口径）。
+- 测试：`config.test.ts` 62 条（+4：默认空 / trim / 非字符串与纯空白折叠 / `CHROME_BLOCKED` 未被解除）、
+  `gateway-config-keys.test.ts` 新增 3 条。
+
+### 还没做（下一步）
+
+- rc.15 / task_4.2：`resolveEgoEnv` 把它桥接成 `EGO_LINUX_PROXY`（**用户已设的 env 优先**，保留外部覆盖能力）。
+- rc.16 / task_4.3：`bcdp_doctor` 报「当前生效代理」+ 全部实例池槽状态。
+
 ## 1.20.0-rc.13 (2026-12-01)
 
 **按级别换模式：`ensure` 的 `headless:false` 不再被静默降级（1.20.0 Phase 3.5 追加）。**
