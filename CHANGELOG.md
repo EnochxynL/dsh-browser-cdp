@@ -1,3 +1,12 @@
+## 1.21.0-rc.2 (2026-12-01)
+
+**Cookie 库第 2 步：读 + 原子写。**
+
+- `readVault` / `writeVault`：`tmp → .bak → rename` 原子写；缺文件 / 空文件 / 坏 JSON 一律读成空库，
+  主文件被毁时自动回退 `.bak` 快照，**不抛**。
+- `vaultPaths()` 给出 `cookie-vault.json` / `.tmp` / `.bak` 三个名字，目录沿用 `resolveEgoStateDir()`。
+- 7 条单测：三种坏状态、条目校验（缺 name/domain/value 的丢弃）、往返、`.bak` 回退、`.tmp` 不残留。
+
 ## 1.21.0-rc.1 (2026-12-01)
 
 **Cookie 库（F3）第 1 步：数据模型定型。**
