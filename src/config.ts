@@ -122,6 +122,12 @@ export const Config = z.object({
   // 空 = 直连。只影响**托管浏览器进程**，不影响 CLI 自身的 fetch / CDP 流量
   // （那是另一条链，见 union-search 的 `httpsProxy`）。
   browserProxy: z.string().description('HTTP proxy for the managed browser as host:port or http://host:port. Bridged to EGO_LINUX_PROXY (also installs a loopback/private-range bypass list). Empty = direct. Takes effect on the next browser cold start.').volatile(),
+  // 代理组（cookie-proxy Phase 3 / task_3.3）：多候选 + 逐个探测选优。与
+  // browserProxy 是两层——本组选出的地址最终写进 browserProxy 单值，再交给
+  // egress 既有的 `record.proxy` 比对复用，**不新增槽逻辑**。
+  proxyGroup: z.array(z.string()).default([]).description('Ordered proxy candidates as host:port or http://host:port. Probed in order; the first one that can reach the endpoint the engine needs wins. Empty = direct.').volatile(),
+  proxyMode: z.union(['auto', 'proxy', 'direct']).default('auto').description('auto = use proxyGroup when a candidate works, else degrade to direct with a warning; proxy = require a candidate (fail loudly when none works); direct = never use a proxy.').volatile(),
+  proxyProbeTimeoutMs: z.number().default(3000).description('Per-endpoint probe timeout in ms (two endpoints are probed per candidate).').volatile(),
   // ── R1/R7: connection sequence + activation ─────────────────────────────
   // `links` is the ordered sequence (priority order); `activeTargetId` singles
   // out one of them. Probe fields ride along so the panel can paint a
@@ -551,6 +557,15 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     // Trim here, not at the spawn site: a stray space breaks `--proxy-server=…`
     // silently (Chrome treats the whole string as a proxy spec and fails).
     browserProxy: typeof config.browserProxy === 'string' ? config.browserProxy.trim() : '',
+    // Same trim discipline as browserProxy: a stray space turns into a proxy spec
+    // Chrome cannot parse, and the failure surfaces as a dead browser, not a typo.
+    proxyGroup: Array.isArray(config.proxyGroup)
+      ? config.proxyGroup.map((raw) => String(raw ?? '').trim()).filter((raw) => raw !== '')
+      : [],
+    proxyMode: config.proxyMode === 'proxy' || config.proxyMode === 'direct' ? config.proxyMode : 'auto',
+    proxyProbeTimeoutMs: typeof config.proxyProbeTimeoutMs === 'number' && Number.isFinite(config.proxyProbeTimeoutMs) && config.proxyProbeTimeoutMs > 0
+      ? config.proxyProbeTimeoutMs
+      : 3000,
     isolateSpaces: typeof config.isolateSpaces === 'boolean' ? config.isolateSpaces : config.isolateSpaces === 'true' || config.isolateSpaces === '1' || config.isolateSpaces === 1,
     // A + C: `:auto` is kept verbatim here (the tracker is the one that knows
     // the sessionId). v1.6.0 — an empty/absent value folds to `:auto`, i.e.

@@ -311,6 +311,12 @@ export interface ResolvedConfig {
   chromeArgs: string
   /** Managed-browser HTTP proxy (bridged to EGO_LINUX_PROXY); '' = direct. */
   browserProxy: string
+  /** Ordered proxy candidates (host:port or http://host:port); the group that feeds `browserProxy`. */
+  proxyGroup: string[]
+  /** auto = degrade to direct; proxy = fail without a working candidate; direct = never proxy. */
+  proxyMode: 'auto' | 'proxy' | 'direct'
+  /** Per-endpoint probe timeout (ms). */
+  proxyProbeTimeoutMs: number
   // ── R1/R7: connection sequence + activation ─────────────────────────────
   /**
    * Ordered connection sequence; index order IS the priority order. R7 widened

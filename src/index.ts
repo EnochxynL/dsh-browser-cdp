@@ -1393,6 +1393,10 @@ interface EgoRuntimeConfig {
   readonly idleTimeoutMin: number
   readonly chromeArgs: string
   readonly browserProxy: string
+  /** Cookie-proxy Phase 3: the group `browserProxy` is selected from. */
+  readonly proxyGroup: string[]
+  readonly proxyMode: 'auto' | 'proxy' | 'direct'
+  readonly proxyProbeTimeoutMs: number
   readonly isolateSpaces: boolean
   // ── 工具分级注入（src/toolTiers.ts）───────────────────────────────
   readonly toolInjection: ResolvedConfig['toolInjection']
@@ -2887,6 +2891,9 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     get runtimeArgs() { return resolveConfig(bridge.source() as RawConfig).runtimeArgs },
     get chromeArgs() { return resolveConfig(bridge.source() as RawConfig).chromeArgs },
     get browserProxy() { return resolveConfig(bridge.source() as RawConfig).browserProxy },
+    get proxyGroup() { return resolveConfig(bridge.source() as RawConfig).proxyGroup },
+    get proxyMode() { return resolveConfig(bridge.source() as RawConfig).proxyMode },
+    get proxyProbeTimeoutMs() { return resolveConfig(bridge.source() as RawConfig).proxyProbeTimeoutMs },
     get isolateSpaces() { return resolveConfig(bridge.source() as RawConfig).isolateSpaces },
     get idleTimeoutMin() { return resolveConfig(bridge.source() as RawConfig).idleTimeoutMin },
     get toolInjection() { return resolveConfig(bridge.source() as RawConfig).toolInjection },
