@@ -1,3 +1,12 @@
+## 1.21.0-rc.9 (2026-12-01)
+
+**Cookie 桥第 2 步：`captureCookiesToVault` —— 从 CDP 抓进库。**
+
+- 新增 `src/cookie-bridge.ts`：连 CDP → `Storage.getCookies` → 按域过滤（复用 `cookieMatchesDomains`）→ 转 `VaultCookie`（记 `source` 与 `capturedAt`）→ 复用 `upsertCookies` 入库。
+- 失败一律返回 `{ ok: false, error }`，**不抛**：缺 wsUrl 直接拒（不建连接）、socket 打不开、CDP 报错都走这条路；`finally` 里关连接。
+- 传输层做成可注入的 `BridgeDeps.connect`，6 条单测全用假连接，不碰真网络。
+- `degraded` 字段先留着（为 ego-cli 的 `document.cookie` 降级报告留位）。
+
 ## 1.21.0-rc.8 (2026-12-01)
 
 **Cookie 桥第 1 步：能力位 `supportsCookieBridge` 落到 5 个 runtime 上。**
