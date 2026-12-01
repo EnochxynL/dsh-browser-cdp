@@ -10,6 +10,40 @@
 
 # Changelog
 
+## 1.20.0-rc.16 (2026-12-01)
+
+**`bcdp_doctor` 报 egress：代理生效值 + 来源，和实例池逐槽状态（task_4.3，Phase 4 收口）。**
+
+Phase 4 前两步（rc.14 字段 / rc.15 桥接）解决「能配」，这一步解决「配了没有」。
+这两个问题以前都必须读源码或翻日志才能回答，是这类插件最大的支持成本。
+
+### doctor 新增两行
+
+```
+browser proxy: http://127.0.0.1:30987 (source: settings) → --proxy-server + loopback/private bypass on the next browser cold start
+quick-search slots: 1 running | direct: stopped · proxy: headed-takeover pid=8124 port=9222 egress=http://127.0.0.1:30987 (headed; 1/3 successful calls → auto-revert)
+```
+
+- **来源必须说出来**：settings / 用户环境变量 `EGO_LINUX_PROXY` / 都没配。用户环境变量覆盖设置是
+  有意保留的逃生门（与 `chromePath` / `chromeArgs` 同一条规则），但覆盖时必须喊 **OVERRIDES** 并
+  把被覆盖的 settings 值一起打出来——否则面板上那个值看起来像是被吃掉了。
+- 什么都没配时那行会**指路**：`--proxy-server` 塞进 `chromeArgs` 是被过滤的，该用哪个字段。
+- 槽状态**含没在跑的槽**：`direct` / `proxy` 恒定报出（`stopped` 也报），`engine:<id>` 槽只在真起过之后
+  出现，无记录不刷屏。有头态额外带 `(headed; N/3 successful calls → auto-revert)`——这正是
+  「这个窗口为什么还开着」的答案（rc.11 的回落计数）。
+- 服务从 `ctx.get('browser-quick-search')` 取，不靠闭包抓实例：`provide` 在 `apply()`、工具注册在
+  另一个作用域；服务不存在时 doctor 报「拿不到」，**不凭空显示三行停摆的槽**。形状校验也在取值处
+  （旧宿主可能 provide 字段更少的实现）。
+
+### 结构
+
+- 新增 `describeBrowserProxy` / `describeQuickSearchPool` / `quickSearchServiceFrom` / `egressDoctorLines`。
+  最后一个是 doctor 里唯一的调用点——把「体检内容」变成可测函数，而不是埋在工具里连写两行。
+- 测试：`doctor-egress-lines.test.ts` 14 条（代理四态含 OVERRIDES 与空白折叠、池四态含引擎槽与
+  有头计数、服务形状校验三种坏形状、`egressDoctorLines` 两行组装 + 服务缺失时的诚实降级）。
+
+Phase 4 到此收口：字段 → 桥接 → 体检，三段都有单测；下一步 rc.17 起进 Phase 5（面板 UI）。
+
 ## 1.20.0-rc.15 (2026-12-01)
 
 **`browserProxy` 真正接上浏览器：`resolveEgoEnv` 桥接 `EGO_LINUX_PROXY`（task_4.2）。**
