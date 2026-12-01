@@ -1,3 +1,12 @@
+## 1.21.0-rc.15 (2026-12-01)
+
+**代理组第 3 步：配置面三字段。**
+
+- `proxyGroup`（数组，默认空）/ `proxyMode`（auto|proxy|direct，默认 auto）/ `proxyProbeTimeoutMs`（默认 3000）。
+- 默认值刻意等于「1.20.0 的行为」：老 profile 不动就还是直连，升级不会偷偷改出口。
+- 候选串同样 trim + 丢空：一个多余空格会让 `--proxy-server` 变成一个 Chrome 解析不了的代理串，症状是浏览器直接坏死，不是报错。
+- `EgoRuntimeConfig` 的手工镜像字段 + 三个 live getter 一并补齐；`config.test.ts` 的期望对象同步（否则默认值漂移没人发现）。
+
 ## 1.21.0-rc.14 (2026-12-01)
 
 **代理组第 2 步：按用途选代理 + 探测缓存。**
