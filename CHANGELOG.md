@@ -1,3 +1,15 @@
+## 1.21.0-rc.19 (2026-12-01)
+
+**工具面第 2 步：`bcdp_proxy`（probe / status）。**
+
+- 新增 `src/proxy-tool.ts` + `peekProxyProbeCache()`（`proxy-group.ts`）：
+  - `op=probe`：先清缓存，再对每个候选跑双端点，返回矩阵（每行给出海/回国的 code、耗时、ok）＋当前模式下的选优结果与降级原因。
+  - `op=status`：**只读缓存，绝不联网** —— 面板会轮询它，一次 status 变成一次探测就毁了它的意义。
+  - 空组不是错误，回答「直连」；非法 op 回可选清单。
+- 分级：act 批（与 `bcdp_status`/`bcdp_doctor` 同族）。
+- 面板上的「探测」按钮与这一节 UI 同批落地（见 rc.21），工具面先可用。
+- 5 条单测：status 不探测、probe 矩阵与选优、probe 刷新后 status 命中、空组、非法 op。
+
 ## 1.21.0-rc.18 (2026-12-01)
 
 **工具面第 1 步：`bcdp_vault`（库管理 + 桥，一个 op 开关）。**

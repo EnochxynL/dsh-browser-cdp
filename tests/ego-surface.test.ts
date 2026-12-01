@@ -65,14 +65,14 @@ describe("schema budget (the ≤+15% gate from the plan)", () => {
   const schemaChars = (t: any) =>
     String(t?.description ?? "").length + JSON.stringify(t?.parameters ?? {}).length;
 
-  it("all 36 tools registered together stay under the +15% schema ceiling", () => {
+  it("all 37 tools registered together stay under the +15% schema ceiling", () => {
     const { handles } = mountCapturing({ layaKey: "k" });
     const sizes = [...handles.values()].map(schemaChars);
     const total = sizes.reduce((a, b) => a + b, 0);
     // 1.21.0 rc.18: bcdp_vault joins the session batch (34 → 35 registered
     // before it, 36 now). The ceiling below is NOT raised — the new tool has to
     // fit inside the existing budget, which is the whole point of the gate.
-    expect(sizes.length).toBe(36);
+    expect(sizes.length).toBe(37);
     expect(total, `schema total ${total} > ceiling ${CEILING}`).toBeLessThanOrEqual(CEILING);
   });
 });

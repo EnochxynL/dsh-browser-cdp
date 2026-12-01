@@ -94,6 +94,7 @@ import {
   type TabbitTab,
 } from './cdp/tabbit-cli-link.ts'
 import { TABBIT_CLI_SUPPORTED, backendKindOf } from './toolKinds.ts'
+import { runProxyOp } from './proxy-tool.ts'
 import { runVaultOp } from './vault-tool.ts'
 import { setObscuraExecutor } from './runtime/obscura-runtime.ts'
 import { disposeObscuraSession, executeObscuraTool, obscuraSessionFor } from './obscura/tools.ts'
@@ -6255,6 +6256,29 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
       timeoutMs: 30_000,
       execute: async (args: Record<string, unknown>) => runVaultOp(String(args.op ?? ''), args),
       presentCall: () => ({ card: 'generic', title: 'bcdp_vault', kind: 'other', rawInput: null }),
+    } as unknown as DefineToolOpts),
+  )
+  // cookie-proxy F2 的手动检查面（rc.19）：op=probe 重跑双端点，op=status 只读缓存。
+  reg(
+    defineTool({
+      name: 'bcdp_proxy',
+      description:
+        'Inspect the proxy group: op=probe clears the cache and probes every candidate against the overseas (Google) and domestic (Baidu) endpoints, returning the matrix plus the pick for this mode; op=status reads the cached matrix without touching the network.',
+      parameters: {
+        op: { type: 'string', required: true, description: 'probe|status' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: true,
+          properties: { ...FAILURE_PROPS, ok: { type: 'boolean', required: true }, active: { type: 'string' }, degraded: { type: 'boolean' } },
+        },
+        render: renderText,
+      },
+      timeoutMs: 30_000,
+      execute: async (args: Record<string, unknown>) =>
+        runProxyOp(String(args.op ?? ''), { group: cfg.proxyGroup ?? [], mode: cfg.proxyMode ?? 'auto', timeoutMs: cfg.proxyProbeTimeoutMs ?? 3000 }),
+      presentCall: () => ({ card: 'generic', title: 'bcdp_proxy', kind: 'other', rawInput: null }),
     } as unknown as DefineToolOpts),
   )
   reg(

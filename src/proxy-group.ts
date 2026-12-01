@@ -322,3 +322,12 @@ export async function selectEgressProxy(
     candidate: null,
   }
 }
+/**
+ * Read the cache WITHOUT probing. `op=status` must never fire a network request
+ * (it is what the panel polls), so it asks here and reports "not probed yet"
+ * instead of quietly turning into a probe.
+ */
+export function peekProxyProbeCache(group: readonly string[], timeoutMs = DEFAULT_TIMEOUT_MS): ProxyCandidate[] | null {
+  const hit = probeCache.get(groupKey((group || []).map((raw) => String(raw ?? '').trim()).filter((raw) => raw !== ''), timeoutMs))
+  return hit ? hit.candidates : null
+}
