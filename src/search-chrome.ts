@@ -30,6 +30,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { buildLaunchArgs, discoverChromeBinary } from './cdp/launcher.ts'
 import { resolveEgoStateDir } from './login-import.ts'
+import { selectEgressProxy, type ProbeDeps } from './proxy-group.ts'
 
 /**
  * 池槽位标识。粒度**锁死**：
@@ -74,6 +75,17 @@ export interface QuickSearchOptions {
   allowHeadedTakeover?: boolean
   /** 状态目录覆盖（测试用）；默认 resolveEgoStateDir()。 */
   stateDir?: string
+  /**
+   * 代理组（cookie-proxy F2）：与 `proxy` 二选一。**显式 `proxy` 永远优先** ——
+   * egress 层已经按硬闸/默认表决定了出口，这一层只负责「没决定时自己选一个」。
+   */
+  proxyGroup?: readonly string[]
+  proxyMode?: 'auto' | 'proxy' | 'direct'
+  proxyProbeTimeoutMs?: number
+  /** 该槽服务的引擎需要哪种出口：外网（默认）/ 国内。 */
+  purpose?: 'overseas' | 'domestic'
+  /** 探测注入（测试用）；默认真跑双端点。 */
+  proxyProbe?: ProbeDeps
 }
 
 export interface QuickSearchEndpoint {
@@ -83,6 +95,10 @@ export interface QuickSearchEndpoint {
   profileDir: string
   /** 复用已有实例（true）还是本次新起（false）。 */
   reused: boolean
+  /** 这个槽的出口是谁定的：调用方给的 proxy / 代理组选的 / 直连。 */
+  proxySource?: 'explicit' | 'group' | 'direct'
+  /** 非空 = 这次取槽是「降级到直连」，调用方应当把这句话透给用户。 */
+  degradedReason?: string
 }
 
 interface Record {
@@ -267,10 +283,57 @@ async function slotUsable(record: Record, wantProxy: string): Promise<boolean> {
  * 幂等：同槽已有存活实例、CDP 应答、且**出口代理一致** → 直接复用（reused:true）。
  * 并发安全：模块级 slots 保证同一槽同一时刻只起一个；不同槽互不影响。
  */
+/**
+ * Decide which egress this slot gets, before anything is spawned.
+ *
+ * Priority is the upstream chain, restated where it is consumed:
+ * explicit `options.proxy` (egress already decided — includes its hard gate) >
+ * `proxyMode:'direct'` > `proxyMode:'proxy'` (mandatory) > `proxyMode:'auto'` >
+ * no group at all (= direct, the 1.20.0 behaviour).
+ *
+ * The chosen string feeds the SAME `--proxy-server` path as before, so the slot
+ * compare (`record.proxy !== wantProxy` → kill and rebuild) keeps working
+ * untouched: a group that starts selecting a different candidate today simply
+ * looks like "the proxy changed", which is exactly what it is.
+ */
+export async function resolveSlotProxy(options: QuickSearchOptions = {}): Promise<{
+  proxy: string
+  source: 'explicit' | 'group' | 'direct'
+  degraded: boolean
+  reason: string
+}> {
+  const explicit = (options.proxy ?? '').trim()
+  if (explicit !== '') return { proxy: explicit, source: 'explicit', degraded: false, reason: '' }
+  const group = options.proxyGroup ?? []
+  const mode = options.proxyMode ?? 'auto'
+  if (mode === 'direct' || group.length === 0) {
+    if (mode === 'proxy') {
+      return { proxy: '', source: 'direct', degraded: true, reason: 'proxyMode=proxy but proxyGroup is empty' }
+    }
+    return { proxy: '', source: 'direct', degraded: false, reason: '' }
+  }
+  const decision = await selectEgressProxy(
+    { proxyMode: mode, proxyGroup: group, proxyProbeTimeoutMs: options.proxyProbeTimeoutMs },
+    options.purpose ?? 'overseas',
+    options.proxyProbe ? { deps: options.proxyProbe } : {},
+  )
+  if (!decision.ok) return { proxy: '', source: 'direct', degraded: true, reason: decision.reason }
+  const proxy = (decision.proxy ?? '').trim()
+  return { proxy, source: proxy === '' ? 'direct' : 'group', degraded: decision.degraded, reason: decision.reason }
+}
+
 export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}): Promise<QuickSearchEndpoint> {
   const stateDir = options.stateDir
   const key = options.slotKey ?? DEFAULT_SLOT_KEY
-  const proxy = (options.proxy ?? '').trim()
+  const resolved = await resolveSlotProxy(options)
+  const proxy = resolved.proxy
+  /** 每个返回点都带上「出口是谁定的 / 是否降级」，否则上层只能猜。 */
+  const annotate = (endpoint: QuickSearchEndpoint, reused: boolean): QuickSearchEndpoint => ({
+    ...endpoint,
+    reused,
+    proxySource: resolved.source,
+    ...(resolved.degraded ? { degradedReason: resolved.reason } : {}),
+  })
   // 1.20.0（rc.10）起默认**无头**：启动快、不弹窗；人机验证交给接管通道。
   // 想一上来就有头（1.18.0 老行为）显式传 `headless: false`。
   const headless = options.headless !== false
@@ -289,7 +352,7 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
         const needsHeaded = headless === false && existing.headless === true
         if (!needsHeaded) {
           armIdleTimer(existing, options.keepAliveMs)
-          return { ...existing.record, reused: true }
+          return annotate({ ...existing.record, reused: true }, true)
         }
         const switched = await respawnSlot(stateDir, key, existing.record, headless, {
           ...(options.keepAliveMs !== undefined ? { keepAliveMs: options.keepAliveMs } : {}),
@@ -297,7 +360,7 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
         })
         if (!switched.ok) throw new Error('mode-switch-failed: ' + switched.reason)
         const after = slots.get(key)?.record ?? existing.record
-        return { ...after, reused: false }
+        return annotate({ ...after, reused: false }, false)
       }
       // 出口变了 / 实例死了：先把这个槽收干净，再往下走
       await shutdownSlot(stateDir, key)
@@ -312,7 +375,7 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
         const slot: Slot = { key, record: rec, child: null, idleTimer: null, headless: rec.headless, proxy }
         slots.set(key, slot)
         armIdleTimer(slot, options.keepAliveMs)
-        return { ...rec, reused: true }
+        return annotate({ ...rec, reused: true }, true)
       }
       // 只剩磁盘记录时同理：**显式**要非无头才换模式，否则沿用记录（rc.9）。
       const switched = await respawnSlot(stateDir, key, rec, headless, {
@@ -321,7 +384,7 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
       })
       if (!switched.ok) throw new Error('mode-switch-failed: ' + switched.reason)
       const after = slots.get(key)?.record ?? rec
-      return { ...after, reused: false }
+      return annotate({ ...after, reused: false }, false)
     }
   }
 
@@ -371,7 +434,7 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
   await persistRecord(file, record)
   armIdleTimer(slot, options.keepAliveMs)
 
-  return { ...record, reused: false }
+  return annotate({ ...record, reused: false }, false)
 }
 
 /**

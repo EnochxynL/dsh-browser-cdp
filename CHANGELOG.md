@@ -1,3 +1,12 @@
+## 1.21.0-rc.17 (2026-12-01)
+
+**代理组第 5 步：接槽 —— 取槽前先按用途选出口 → Phase 3（F2）收口。**
+
+- 新增 `resolveSlotProxy(options)`（`src/search-chrome.ts`）：显式 `proxy`（egress 已按硬闸/默认表定好）> `proxyMode:'direct'` > `'proxy'`（必须有）> `'auto'` > 无组（= 直连，1.20.0 行为）。
+- `ensureQuickSearchChrome` 取槽前调它，选出的地址走**同一条** `--proxy-server` 路径；槽复用仍是既有的 `record.proxy !== wantProxy → 杀旧建新`，**没有新增槽逻辑**。
+- 返回值加 `proxySource`（explicit/group/direct）与 `degradedReason`：降级不再只是一个日志串，调用方拿到的是可透传的句子。
+- 7 条单测（不 spawn 浏览器）：显式优先、无组直连、auto 选中、auto 降级、proxy 硬失败、direct 不探测、国内引擎跳过纯外网代理。
+
 ## 1.21.0-rc.16 (2026-12-01)
 
 **代理组第 4 步：三种 `proxyMode` 语义。**
