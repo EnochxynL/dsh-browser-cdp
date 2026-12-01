@@ -1,3 +1,11 @@
+## 1.21.0-rc.4 (2026-12-01)
+
+**Cookie 库第 4 步：按域取（含过期过滤）。**
+
+- `getCookiesForDomain(domain)`：域匹配**复用** `cookieMatchesDomains`（`bilibili.com` 命中 `.bilibili.com` 与子域，别的域一条不给）。
+- `isExpired()` 单一判定：只有「正数且已过去的 `expires`」算过期，session cookie 永不过期。
+- 4 条单测（合计 15 条）。
+
 ## 1.21.0-rc.3 (2026-12-01)
 
 **Cookie 库第 3 步：合并写入语义。**
