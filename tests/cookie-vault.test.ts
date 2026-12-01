@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, statSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { emptyVault, getCookiesForDomain, isExpired, listDomains, purgeExpired, readVault, removeDomain, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
+import { applyFileMode, emptyVault, getCookiesForDomain, isExpired, listDomains, purgeExpired, readVault, removeDomain, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
 
 /**
  * F3 storage contract (plan browser-cookie-proxy rc.2): the vault is a file we
@@ -221,6 +221,23 @@ describe('purge / remove / list', () => {
       { domain: '.other.com', count: 1, oldest: 200, newest: 200 },
     ])
     expect(JSON.stringify(rows)).not.toContain('v-secret')
+  })
+})
+
+describe('vault file mode', () => {
+  it('is a no-op on win32 but keeps the file usable', async () => {
+    const dir = tempDir()
+    await writeVault(vaultOf([cookie()]), dir)
+    const file = vaultPaths(dir).file
+
+    expect(() => applyFileMode(file, 'win32')).not.toThrow()
+    expect((await readVault(dir)).domains['example.com']!.cookies).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('tightens the POSIX mode to 0600', async () => {
+    const dir = tempDir()
+    await writeVault(vaultOf([cookie()]), dir)
+    expect(statSync(vaultPaths(dir).file).mode & 0o777).toBe(0o600)
   })
 })
 

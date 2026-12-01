@@ -10,7 +10,7 @@
  *      throw: a broken file must not brick the host.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { cookieMatchesDomains, resolveEgoStateDir } from './login-import.ts'
 
@@ -86,6 +86,7 @@ export async function writeVault(vault: CookieVault, stateDir?: string): Promise
     }
   }
   renameSync(tmp, file)
+  applyFileMode(file)
 }
 
 /**
@@ -210,6 +211,21 @@ export async function listDomains(stateDir?: string): Promise<Array<{
       }
     })
     .sort((a, b) => a.domain.localeCompare(b.domain))
+}
+
+/**
+ * Restrict the vault to its owner (0600). Windows has no chmod — there the file
+ * inherits the profile directory's ACL and the panel says "stored in clear text"
+ * instead of promising a mode (rc.21).
+ */
+export function applyFileMode(file: string, platform: NodeJS.Platform = process.platform): void {
+  if (platform === 'win32') return
+  try {
+    chmodSync(file, 0o600)
+  } catch {
+    // Best effort: a read-only mount or a filesystem without POSIX modes must not
+    // fail the write that just succeeded.
+  }
 }
 
 // ── parsing / normalising (private) ─────────────────────────────────────────
