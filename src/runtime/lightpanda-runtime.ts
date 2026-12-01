@@ -67,5 +67,8 @@ export const lightpandaRuntime: BackendRuntime = {
   ownsUserBrowser: false,
   usesCdpWorker: true,
   injectsEndpoint: true,
+  // Phase 0 (task_0.1) has not measured Storage.getCookies here yet — do not
+  // claim a capability nobody verified; flip this once the probe is in findings.
+  supportsCookieBridge: false,
   channel: { frames: 'cdp-worker', tabbitInventory: false, egoRuntime: true, panelActions: false },
 }

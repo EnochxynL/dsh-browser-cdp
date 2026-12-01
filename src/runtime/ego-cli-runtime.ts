@@ -88,5 +88,8 @@ export const egoCliRuntime: BackendRuntime = {
   ownsUserBrowser: true,
   usesCdpWorker: false,
   injectsEndpoint: false,
+  // true = the ego runtime behind this channel is CDP-reachable; a capture that
+  // only has the CLI path reports the degraded document.cookie capability.
+  supportsCookieBridge: true,
   channel: { frames: 'ego-cli-poll', tabbitInventory: false, egoRuntime: true, panelActions: true },
 }

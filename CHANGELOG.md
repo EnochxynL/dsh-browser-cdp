@@ -1,3 +1,11 @@
+## 1.21.0-rc.8 (2026-12-01)
+
+**Cookie 桥第 1 步：能力位 `supportsCookieBridge` 落到 5 个 runtime 上。**
+
+- `BackendRuntime` 新增 `readonly supportsCookieBridge`：能不能用 CDP 的 `Storage.getCookies` / `setCookies` 走桥。
+- 取值：`cdp` ✓ / `ego-cli` ✓（CDP 可达；只有 CLI 通道时降级为 `document.cookie`，必须显式报告）/ `obscura` ✓（实测同连接可读写）/ `lightpanda` ✗（Phase 0 未测，不在未验证的能力上许愿）/ `tabbit-cli` ✗（无 CDP）。
+- 单测把这张表钉死（5 个 kind 全覆盖）：obscura 若被静默改成 false，桥就废；tabbit 若被改成 true，面板会许诺一个不存在的桥。
+
 ## 1.21.0-rc.7 (2026-12-01)
 
 **Cookie 库第 7 步：文件权限 0600 → Phase 1（F3）收口。**

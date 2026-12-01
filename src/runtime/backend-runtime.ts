@@ -84,6 +84,13 @@ export interface BackendRuntime {
   /** A resolved wsUrl must be injected as EGO_LINUX_CDP_URL for tool runs. */
   readonly injectsEndpoint: boolean
   /**
+   * This channel can be driven over CDP for cookie capture / injection
+   * (`Storage.getCookies` / `Storage.setCookies`). A channel that cannot bridge
+   * must not pretend: the bridge reports the degraded `document.cookie` half
+   * instead of quietly succeeding with the non-HttpOnly cookies only.
+   */
+  readonly supportsCookieBridge: boolean
+  /**
    * WHICH MECHANISM this channel needs, so callers can act without naming a
    * vendor. This is the one object the host half is allowed to branch on; it is
    * a capability descriptor, not a kind: two channels can share a mechanism and

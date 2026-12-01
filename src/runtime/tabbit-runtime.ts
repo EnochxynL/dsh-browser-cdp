@@ -71,5 +71,7 @@ export const tabbitRuntime: BackendRuntime = {
   ownsUserBrowser: true,
   usesCdpWorker: false,
   injectsEndpoint: false,
+  // No CDP at all: the tab-inventory poller is the only channel.
+  supportsCookieBridge: false,
   channel: { frames: 'tabbit-poll', tabbitInventory: true, egoRuntime: false, panelActions: false },
 }

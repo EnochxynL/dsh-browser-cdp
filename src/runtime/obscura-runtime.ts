@@ -74,5 +74,8 @@ export const obscuraRuntime: BackendRuntime = {
   // CRITICAL — findings §2.1: injecting this wsUrl would spawn a fresh
   // connection per tool call, i.e. a fresh blank browser.
   injectsEndpoint: false,
+  // Measured 2026-11-30: Storage.getCookies / setCookies answer on the same
+  // connection, so the bridge works without relying on the injected wsUrl.
+  supportsCookieBridge: true,
   channel: { frames: 'cdp-worker', tabbitInventory: false, egoRuntime: false, panelActions: false },
 }

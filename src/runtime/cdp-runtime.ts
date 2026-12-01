@@ -116,5 +116,6 @@ export const cdpRuntime: BackendRuntime = {
   ownsUserBrowser: false,
   usesCdpWorker: true,
   injectsEndpoint: true,
+  supportsCookieBridge: true,
   channel: { frames: 'cdp-worker', tabbitInventory: false, egoRuntime: true, panelActions: false },
 }
