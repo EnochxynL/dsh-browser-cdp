@@ -771,6 +771,23 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   if (env.EGO_LINUX_EXTRA_ARGS === undefined && typeof configChromeArgs === 'string' && configChromeArgs.trim() !== '') {
     env.EGO_LINUX_EXTRA_ARGS = configChromeArgs
   }
+  // ── Phase 4 / task_4.2: managed-browser proxy ───────────────────────────
+  // Bridge the settings field to EGO_LINUX_PROXY, which the vendored runtime
+  // expands into `--proxy-server=<proxy>` PLUS the loopback/private bypass list
+  // (runtime/ego-linux/src/chrome.mjs:851-860). That pairing is the reason the
+  // field exists at all: `--proxy-server` in `chromeArgs` is BLOCKED (user args
+  // could drop the bypass list and route the CDP control channel through the
+  // proxy). A user-set env var still wins — it is the "one shell, one proxy"
+  // escape hatch that needs no settings round-trip.
+  //
+  // Scope: this only touches the MANAGED BROWSER process. The CLI's own fetch
+  // traffic (doctor probes, managed downloads) is unaffected.
+  const configProxy = cfg?.browserProxy
+  if (env.EGO_LINUX_PROXY === undefined && typeof configProxy === 'string' && configProxy.trim() !== '') {
+    // resolveConfig already trims; trim again so a hand-built Partial<ResolvedConfig>
+    // (tests, embedders) cannot smuggle ` http://x ` into the flag value.
+    env.EGO_LINUX_PROXY = configProxy.trim()
+  }
   if (env.EGO_ISOLATE_SPACES === undefined && cfg?.isolateSpaces !== undefined) {
     env.EGO_ISOLATE_SPACES = cfg.isolateSpaces ? '1' : '0'
   }

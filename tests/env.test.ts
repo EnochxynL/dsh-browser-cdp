@@ -302,6 +302,61 @@ describe("resolveEgoEnv (chromeArgs bridge)", () => {
   });
 });
 
+// ─── resolveEgoEnv: browserProxy → EGO_LINUX_PROXY bridge (egress task_4.2) ──
+// 代理是**浏览器进程级**的：EGO_LINUX_PROXY 由 vendored runtime 展开成
+// `--proxy-server` + loopback/私网 bypass 串（chrome.mjs:851-860）。所以这条桥
+// 只写 env，不碰 CLI 自己的 fetch 流量。
+
+describe("resolveEgoEnv (browserProxy bridge)", () => {
+  it("bridges cfg.browserProxy to EGO_LINUX_PROXY", () => {
+    const env = resolveEgoEnv(
+      { browserProxy: "http://127.0.0.1:30987" },
+      { platform: "linux", baseEnv: { HOME: "/root" } },
+    );
+    expect(env.EGO_LINUX_PROXY).toBe("http://127.0.0.1:30987");
+  });
+
+  it("accepts the bare host:port shape the settings description allows", () => {
+    const env = resolveEgoEnv(
+      { browserProxy: "127.0.0.1:30987" },
+      { platform: "linux", baseEnv: { HOME: "/root" } },
+    );
+    expect(env.EGO_LINUX_PROXY).toBe("127.0.0.1:30987");
+  });
+
+  it("trims a hand-built config value (no stray space in the flag)", () => {
+    const env = resolveEgoEnv(
+      { browserProxy: "  http://127.0.0.1:30987  " },
+      { platform: "linux", baseEnv: { HOME: "/root" } },
+    );
+    expect(env.EGO_LINUX_PROXY).toBe("http://127.0.0.1:30987");
+  });
+
+  it("never sets EGO_LINUX_PROXY when the field is empty / whitespace-only / absent", () => {
+    for (const cfg of [{ browserProxy: "" }, { browserProxy: "   " }, {}]) {
+      const env = resolveEgoEnv(cfg as never, { platform: "linux", baseEnv: { HOME: "/root" } });
+      expect(env.EGO_LINUX_PROXY).toBe(undefined);
+    }
+  });
+
+  it("never overrides a user-set EGO_LINUX_PROXY (escape hatch, same rule as chromeArgs)", () => {
+    const env = resolveEgoEnv(
+      { browserProxy: "http://from-settings:1" },
+      { platform: "linux", baseEnv: { EGO_LINUX_PROXY: "socks5://user-exports:1080", HOME: "/root" } },
+    );
+    expect(env.EGO_LINUX_PROXY).toBe("socks5://user-exports:1080");
+  });
+
+  it("stays independent of chromeArgs (settings proxy is not a chrome arg)", () => {
+    const env = resolveEgoEnv(
+      { browserProxy: "http://127.0.0.1:30987", chromeArgs: "--force-dark" },
+      { platform: "linux", baseEnv: { HOME: "/root" } },
+    );
+    expect(env.EGO_LINUX_PROXY).toBe("http://127.0.0.1:30987");
+    expect(env.EGO_LINUX_EXTRA_ARGS).toBe("--force-dark");
+  });
+});
+
 // ─── runtime/ego-linux/src/chrome.mjs (EGO_LINUX_EXTRA_ARGS spread) ─────────
 // The runtime mirrors tokenizeArgs + CHROME_BLOCKED (it must not import from
 // lib/). Verify the launch() args array spreads EGO_LINUX_EXTRA_ARGS and that
