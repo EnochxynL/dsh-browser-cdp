@@ -1,3 +1,24 @@
+## 1.21.2 (2026-12-01)
+
+**修一个会让「取槽前探测」永久卡住的真 bug：`getThroughProxy` 可以永不落定。**
+
+现场（本机实测，2026-12-01）：`30987` 代理对 `https://www.google.com/` 正常返回 `302`（1.5s），
+但对 `https://www.baidu.com/` 是「CONNECT 200 → TLS 握手成功 → 对端一个字节不回就关连接」。
+这种形态**不触发** `data`、不触发 `error`、也不触发 socket timeout —— 旧实现的 Promise 永远不会 resolve，
+于是 `probeProxyGroup` 挂住、`selectProxyFor` 挂住、`resolveSlotProxy` 永不返回，浏览器连启动的机会都没有。
+
+修法：
+
+- 加**硬看门狗** `timeoutMs + 250ms`：到点销毁隧道并按 `Operation timed out` 落定 —— 无论前面发生过什么，探测一定会结束。
+- 补 `tls` 的 `end` / `close`：隧道在对端关闭而没有任何可解析状态行时，落定为「对端先关」。
+- 补 CONNECT 阶段的 `req.close`，但**必须用 `connected` 门控**：`req` 在隧道建立的那一刻就会 emit `close`，
+  把它当失败会把好好的代理判成不可用（第一版补丁就是这么把 happy path 弄坏的，实测抓出来才改对）。
+
+回归测试（不联网、确定性）：本地假代理两个场景 —— 「隧道 200 后静默关闭」与「黑洞不响应」，都必须在超时内落定。
+
+本机复验：`30987` → google `302`/1.5s、baidu「对端先关」/2.4s（判 `none`）、`7890` → `proxy-unreachable`；
+`selectProxyFor('overseas')` 选中 `30987` 且 `degraded=false`。
+
 ## 1.21.1 (2026-12-01)
 
 **发布纪律补丁：release 提交不许再夹带代码；顺带清掉一个误提交的日志。无运行时行为变更。**
