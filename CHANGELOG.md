@@ -1,3 +1,12 @@
+## 1.21.0-rc.21 (2026-12-01)
+
+**UI 第 2 步：设置卡「Cookie 与代理」区块。**
+
+- 设置卡新增 `FamProxyBlock`（不与 `FAM_FIELD_GROUPS` 混排，原因见下）：代理模式三态下拉、代理组逗号输入框、探测超时数字框，外加明文警示 + 工具提示。
+- 代理组写的是**整组数组**（`commitField(scope,'proxyGroup', string[])`）——表格式 str 字段只会写字符串，所以这一行必须自成组件；文本↔数组转换只走 `proxy-locale` 的那一对函数。
+- 词条文件改名 `proxy-copy.ts → proxy-locale.ts`：locale 守卫只把「文件名含 locale / locales 目录 / locales.ts / copy.ts」当译文处，`proxy-copy` 会被当成**客户端源码**扫进去，28 条中文直接把 A-pair 从 82 顶到 94。改名后守卫回到 82，一条没少。
+- 降级/探测矩阵仍走工具（`bcdp_proxy op=probe`）：设置卡是配置面，不放会发网络请求的按钮。
+
 ## 1.21.0-rc.20 (2026-12-01)
 
 **UI 第 1 步：面板词条（zh/en 双份）+ 代理组文本转换。**

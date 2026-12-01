@@ -22,6 +22,7 @@ import { addRow, applyProbe, buildCdpRow, buildCliRow, buildLpRow, buildObscuraR
 import { OBSCURA_COPY_EN, OBSCURA_COPY_ZH } from './obscura-locale'
 import { fromRatio, normalizeStored, toRatio, type RatioPos, type Viewport } from './fab-pos'
 import { commitField } from './fam-write'
+import { PROXY_COPY, proxyDict, proxyGroupFromText, proxyGroupToText } from './proxy-locale'
 import { shouldShowGen1SettingsGear } from './gen1-gate'
 import { GuidePanel, GuideRestartButton, guideSteps, isGuideSkipped } from './guide'
 import { BROWSER_CDP_GUIDE_STEPS } from './guide-steps'
@@ -1303,6 +1304,55 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 			return pair[1] || ''
 		}
 
+		// 「Cookie 与代理」区块（cookie-proxy rc.21）：三个配置项 + 明文/工具提示。
+		// 单独组件而不是塞进 FAM_FIELD_GROUPS：proxyGroup 是**数组**，表格里的 str
+		// 字段只会写字符串；转换只允许发生在 proxy-copy 的 from/to 里，否则「填的」
+		// 和「存的」会各长一套规则。
+		function FamProxyBlock(props: any) {
+			var h = React.createElement
+			var value = props.value || {}
+			var writable = props.writable === true
+			function t(key: any) {
+				var dict = proxyDict(_egoLocale)
+				return dict[key] || PROXY_COPY.en[key] || String(key)
+			}
+			var draft = React.useState(proxyGroupToText(value.proxyGroup))
+			var text = draft[0], setText = draft[1]
+			React.useEffect(function () { setText(proxyGroupToText(props.value && props.value.proxyGroup)) },
+				[JSON.stringify((props.value && props.value.proxyGroup) || [])])
+			var headStyle = { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,.9))', padding: '2px 0 4px' }
+			var descStyle = { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.8))', lineHeight: 1.5 }
+			var inputStyle = { width: '100%', font: 'inherit', color: 'inherit', background: 'var(--dsw-alias-bg-module-platform, rgba(127,127,127,.08))', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', borderRadius: '8px', padding: '5px 10px', boxSizing: 'border-box' }
+			var rowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '6px 0' }
+			return h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.25))', paddingTop: '6px', display: 'grid', gap: '4px' } },
+				h('div', { style: headStyle }, t('groupTitle')),
+				h('div', { style: descStyle }, t('groupHint')),
+				h('div', { style: descStyle }, t('plaintext')),
+				h('div', { style: rowStyle },
+					h('span', { style: { fontSize: '13px' } }, t('modeLabel')),
+					h('select', {
+						value: String(value.proxyMode || 'auto'), disabled: !writable, style: inputStyle,
+						onChange: function (e: any) { void commitField(props.scope, 'proxyMode', e.target.value) },
+					},
+						h('option', { value: 'auto' }, t('modeAuto')),
+						h('option', { value: 'proxy' }, t('modeProxy')),
+						h('option', { value: 'direct' }, t('modeDirect')))),
+				h('div', { style: { display: 'grid', gap: '2px', padding: '6px 0' } },
+					h('span', { style: { fontSize: '13px' } }, t('groupLabel')),
+					h('input', {
+						type: 'text', value: text, disabled: !writable, style: inputStyle,
+						onChange: function (e: any) { setText(e.target.value) },
+						onBlur: function () { void commitField(props.scope, 'proxyGroup', proxyGroupFromText(text)) },
+						onKeyDown: function (e: any) { if (e.key === 'Enter') void commitField(props.scope, 'proxyGroup', proxyGroupFromText(text)) },
+					}),
+					h('span', { style: descStyle }, t('groupHintInput'))),
+				h('div', { style: rowStyle },
+					h('span', { style: { fontSize: '13px' } }, t('timeoutLabel')),
+					h(FamNumInput, { f: { k: 'proxyProbeTimeoutMs', min: 200, max: 30000, step: 100 }, v: value.proxyProbeTimeoutMs, writable: writable, scope: props.scope })),
+				h('div', { style: descStyle }, t('probeHint')),
+				h('div', { style: descStyle }, t('vaultHint')))
+		}
+
 		function FamilySettingsCard(props: any) {
 			var scope = props.scope
 			var snapshot = React.useSyncExternalStore(
@@ -1337,6 +1387,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 				FAM_FIELD_GROUPS.map(function (group) {
 					return h(FamGroup, { key: group.gk, group: group, value: value, writable: writable, scope: scope })
 				}),
+				h(FamProxyBlock, { key: 'proxy', value: value, writable: writable, scope: scope }),
 				// 面板常驻 star 快车道：仓库链接永留，求星话术可一键收起
 				// （dismissed 键 dsh.star.browser-cdp；文案在 star-row-copy.ts 生成副本内，不进字典棘轮）。
 				h('span', {

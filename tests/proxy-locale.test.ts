@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PROXY_COPY, proxyGroupFromText, proxyGroupToText } from '../src/client/proxy-copy.ts'
+import { PROXY_COPY, proxyGroupFromText, proxyGroupToText } from '../src/client/proxy-locale.ts'
 
 /**
  * Panel copy + the one conversion the proxy-group input needs (plan

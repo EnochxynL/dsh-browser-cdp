@@ -57,3 +57,13 @@ export function proxyGroupFromText(text: unknown): string[] {
   if (typeof text !== 'string') return []
   return text.split(',').map((item) => item.trim()).filter((item) => item !== '')
 }
+/**
+ * Pick the dictionary for a locale.
+ *
+ * Deliberately lives HERE and not in index.ts: the locale guard counts inline
+ * `zh ? … : …` pairs in the client entry as A-pair debt, while a `*copy` file is
+ * treated as a translation site. One helper keeps the caller free of the pair.
+ */
+export function proxyDict(locale: string | undefined): Record<string, string> {
+  return locale === 'zh' ? PROXY_COPY.zh : PROXY_COPY.en
+}
