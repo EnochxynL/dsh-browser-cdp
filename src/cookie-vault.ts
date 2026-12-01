@@ -12,7 +12,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { resolveEgoStateDir } from './login-import.ts'
+import { cookieMatchesDomains, resolveEgoStateDir } from './login-import.ts'
 
 /** One captured cookie. Field names follow CDP `Network.Cookie` (findings §1.2). */
 export interface VaultCookie {
@@ -126,6 +126,35 @@ export async function upsertCookies(
 
   if (added + replaced > 0) await writeVault(vault, stateDir)
   return { added, replaced, skipped }
+}
+
+/** A session cookie (`expires` absent or 0) never expires; only a positive past epoch does. */
+export function isExpired(cookie: VaultCookie, now: number = Math.floor(Date.now() / 1000)): boolean {
+  return typeof cookie.expires === 'number' && cookie.expires > 0 && cookie.expires <= now
+}
+
+/**
+ * Cookies stored for `domain`, expired ones filtered out. Domain matching is the
+ * login-import rule: asking for `bilibili.com` also answers for `.bilibili.com`
+ * and `www.bilibili.com` — and for nothing else.
+ */
+export async function getCookiesForDomain(
+  domain: string,
+  stateDir?: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<VaultCookie[]> {
+  const wanted = String(domain || '').trim()
+  if (wanted === '') return []
+  const vault = await readVault(stateDir)
+  const out: VaultCookie[] = []
+  for (const bucket of Object.values(vault.domains)) {
+    for (const cookie of bucket.cookies) {
+      if (!cookieMatchesDomains(cookie.domain, [wanted])) continue
+      if (isExpired(cookie, now)) continue
+      out.push(cookie)
+    }
+  }
+  return out
 }
 
 // ── parsing / normalising (private) ─────────────────────────────────────────

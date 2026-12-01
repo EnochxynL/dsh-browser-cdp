@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { emptyVault, readVault, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
+import { emptyVault, getCookiesForDomain, isExpired, readVault, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
 
 /**
  * F3 storage contract (plan browser-cookie-proxy rc.2): the vault is a file we
@@ -135,6 +135,49 @@ describe('upsertCookies merges by name + domain + path', () => {
 
     const keys = Object.keys((await readVault(dir)).domains)
     expect(keys).toEqual(['example.com'])
+  })
+})
+
+describe('getCookiesForDomain matches subdomains and filters expiry', () => {
+  const NOW = 1_700_000_500
+
+  it('answers for the dotted host, the bare host and any subdomain', async () => {
+    const dir = tempDir()
+    await upsertCookies([
+      cookie({ name: 'dotted', domain: '.example.com' }),
+      cookie({ name: 'sub', domain: 'www.example.com' }),
+      cookie({ name: 'other', domain: '.other.com' }),
+    ], dir)
+
+    const names = (await getCookiesForDomain('example.com', dir, NOW)).map((c) => c.name).sort()
+    expect(names).toEqual(['dotted', 'sub'])
+    expect(await getCookiesForDomain('other.com', dir, NOW)).toHaveLength(1)
+    expect(await getCookiesForDomain('notexample.com', dir, NOW)).toEqual([])
+  })
+
+  it('skips expired cookies but keeps session cookies', async () => {
+    const dir = tempDir()
+    await upsertCookies([
+      cookie({ name: 'expired', expires: NOW - 1 }),
+      cookie({ name: 'live', expires: NOW + 60 }),
+      cookie({ name: 'session' }),
+    ], dir)
+
+    const names = (await getCookiesForDomain('example.com', dir, NOW)).map((c) => c.name).sort()
+    expect(names).toEqual(['live', 'session'])
+  })
+
+  it('treats only a positive past epoch as expired', () => {
+    expect(isExpired(cookie({ expires: NOW - 1 }), NOW)).toBe(true)
+    expect(isExpired(cookie({ expires: NOW + 1 }), NOW)).toBe(false)
+    expect(isExpired(cookie({ expires: 0 }), NOW)).toBe(false)
+    expect(isExpired(cookie(), NOW)).toBe(false)
+  })
+
+  it('answers nothing for an empty domain', async () => {
+    const dir = tempDir()
+    await upsertCookies([cookie()], dir)
+    expect(await getCookiesForDomain('  ', dir, NOW)).toEqual([])
   })
 })
 
