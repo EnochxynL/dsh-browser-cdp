@@ -157,3 +157,24 @@ export async function injectCookiesFromVault(
     try { session?.close() } catch { /* ignore */ }
   }
 }
+/**
+ * One step: source → vault → target.
+ *
+ * Kept as a separate export because the two halves are useful alone (capture
+ * once, inject into several targets later) — this is only the convenience path,
+ * and it reports the capture count even when the injection half fails.
+ */
+export async function bridgeCookies(
+  source: BridgeEndpoint,
+  target: BridgeEndpoint,
+  stateDir?: string,
+  deps: BridgeDeps = {},
+): Promise<{ ok: boolean; captured: number; injected: number; skippedExpired: number; error?: string }> {
+  const captured = await captureCookiesToVault(source, stateDir, deps)
+  if (!captured.ok) return { ok: false, captured: 0, injected: 0, skippedExpired: 0, error: captured.error }
+  const injected = await injectCookiesFromVault(target, stateDir, deps)
+  if (!injected.ok) {
+    return { ok: false, captured: captured.captured, injected: 0, skippedExpired: injected.skippedExpired, error: injected.error }
+  }
+  return { ok: true, captured: captured.captured, injected: injected.injected, skippedExpired: injected.skippedExpired }
+}
