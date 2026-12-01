@@ -157,6 +157,61 @@ export async function getCookiesForDomain(
   return out
 }
 
+/** Drop every expired cookie; a bucket that empties disappears with them. */
+export async function purgeExpired(
+  stateDir?: string,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<{ removed: number }> {
+  const vault = await readVault(stateDir)
+  let removed = 0
+  for (const [key, bucket] of Object.entries(vault.domains)) {
+    const kept = bucket.cookies.filter((cookie) => !isExpired(cookie, now))
+    removed += bucket.cookies.length - kept.length
+    if (kept.length === 0) {
+      delete vault.domains[key]
+    } else if (kept.length !== bucket.cookies.length) {
+      bucket.cookies = kept
+      bucket.updatedAt = now
+    }
+  }
+  if (removed > 0) await writeVault(vault, stateDir)
+  return { removed }
+}
+
+/** Forget one domain bucket. Returns whether anything was there. */
+export async function removeDomain(domain: string, stateDir?: string): Promise<boolean> {
+  const vault = await readVault(stateDir)
+  const key = domainKey(domain)
+  if (!vault.domains[key]) return false
+  delete vault.domains[key]
+  await writeVault(vault, stateDir)
+  return true
+}
+
+/**
+ * One row per domain — counts and timestamps only, **never a value**: this is
+ * what the panel and the tools render.
+ */
+export async function listDomains(stateDir?: string): Promise<Array<{
+  domain: string
+  count: number
+  oldest: number
+  newest: number
+}>> {
+  const vault = await readVault(stateDir)
+  return Object.values(vault.domains)
+    .map((bucket) => {
+      const stamps = bucket.cookies.map((cookie) => cookie.capturedAt).filter((n) => Number.isFinite(n) && n > 0)
+      return {
+        domain: bucket.domain,
+        count: bucket.cookies.length,
+        oldest: stamps.length > 0 ? Math.min(...stamps) : 0,
+        newest: stamps.length > 0 ? Math.max(...stamps) : 0,
+      }
+    })
+    .sort((a, b) => a.domain.localeCompare(b.domain))
+}
+
 // ── parsing / normalising (private) ─────────────────────────────────────────
 
 /** Domain bucket key: no leading dot, lower case — `.A.com` and `a.com` share one bucket. */

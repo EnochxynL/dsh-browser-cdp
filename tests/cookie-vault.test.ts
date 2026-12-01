@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { emptyVault, getCookiesForDomain, isExpired, readVault, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
+import { emptyVault, getCookiesForDomain, isExpired, listDomains, purgeExpired, readVault, removeDomain, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
 
 /**
  * F3 storage contract (plan browser-cookie-proxy rc.2): the vault is a file we
@@ -178,6 +178,49 @@ describe('getCookiesForDomain matches subdomains and filters expiry', () => {
     const dir = tempDir()
     await upsertCookies([cookie()], dir)
     expect(await getCookiesForDomain('  ', dir, NOW)).toEqual([])
+  })
+})
+
+describe('purge / remove / list', () => {
+  const NOW = 1_700_000_500
+
+  it('purges expired cookies and drops the buckets they emptied', async () => {
+    const dir = tempDir()
+    await upsertCookies([
+      cookie({ name: 'gone', expires: NOW - 10 }),
+      cookie({ name: 'kept', expires: NOW + 10 }),
+      cookie({ name: 'other', domain: '.other.com', expires: NOW - 10 }),
+    ], dir)
+
+    expect(await purgeExpired(dir, NOW)).toEqual({ removed: 2 })
+    const vault = await readVault(dir)
+    expect(Object.keys(vault.domains)).toEqual(['example.com'])
+    expect(vault.domains['example.com']!.cookies.map((c) => c.name)).toEqual(['kept'])
+  })
+
+  it('removes a domain bucket and reports whether it existed', async () => {
+    const dir = tempDir()
+    await upsertCookies([cookie()], dir)
+
+    expect(await removeDomain('.Example.com', dir)).toBe(true)
+    expect(await removeDomain('example.com', dir)).toBe(false)
+    expect(await listDomains(dir)).toEqual([])
+  })
+
+  it('lists counts and snapshot ages per domain without any value', async () => {
+    const dir = tempDir()
+    await upsertCookies([
+      cookie({ name: 'a', capturedAt: 100 }),
+      cookie({ name: 'b', capturedAt: 300 }),
+      cookie({ name: 'c', domain: '.other.com', capturedAt: 200 }),
+    ], dir)
+
+    const rows = await listDomains(dir)
+    expect(rows).toEqual([
+      { domain: '.example.com', count: 2, oldest: 100, newest: 300 },
+      { domain: '.other.com', count: 1, oldest: 200, newest: 200 },
+    ])
+    expect(JSON.stringify(rows)).not.toContain('v-secret')
   })
 })
 
