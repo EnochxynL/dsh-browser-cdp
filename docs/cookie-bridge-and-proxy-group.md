@@ -60,7 +60,7 @@ bridgeCookies(source, target)                      一步：source → 库 → t
 
 ## 5. 面板与 doctor
 
-- 设置卡「Cookie 与代理」：模式下拉 / 代理组逗号输入 / 探测超时，附明文存放警示与探测指引。
+- 设置卡「Cookie 与代理」：可折叠抽屉（折叠态只进 localStorage 的 `bcdp.settings.fold.gProxy`）/ 模式下拉 / 代理组**逐条列表**（Enter 或「添加」入列，行尾 `×` 删除，最多 16 条，加入时归一化成 `http://host:port`）/ 探测超时，附明文存放警示与探测指引。
 - `bcdp_proxy op=probe` 跑矩阵（会清缓存重探），`op=status` 只读缓存**不联网**。
 - `bcdp_doctor` 两行：
   `cookie vault: N domain(s) / M cookie(s) at <path>`、`proxy group: … | mode=… | <缓存判定>` +

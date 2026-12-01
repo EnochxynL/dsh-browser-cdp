@@ -22,7 +22,7 @@ import { addRow, applyProbe, buildCdpRow, buildCliRow, buildLpRow, buildObscuraR
 import { OBSCURA_COPY_EN, OBSCURA_COPY_ZH } from './obscura-locale'
 import { fromRatio, normalizeStored, toRatio, type RatioPos, type Viewport } from './fab-pos'
 import { commitField } from './fam-write'
-import { PROXY_COPY, proxyDict, proxyGroupFromText, proxyGroupToText } from './proxy-locale'
+import { PROXY_COPY, PROXY_GROUP_MAX, normalizeProxyEntry, proxyDict, proxyEntryErrorKey, proxyRowsOf, sameProxyEntry } from './proxy-locale'
 import { shouldShowGen1SettingsGear } from './gen1-gate'
 import { GuidePanel, GuideRestartButton, guideSteps, isGuideSkipped } from './guide'
 import { BROWSER_CDP_GUIDE_STEPS } from './guide-steps'
@@ -1304,10 +1304,12 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 			return pair[1] || ''
 		}
 
-		// 「Cookie 与代理」区块（cookie-proxy rc.21）：三个配置项 + 明文/工具提示。
-		// 单独组件而不是塞进 FAM_FIELD_GROUPS：proxyGroup 是**数组**，表格里的 str
-		// 字段只会写字符串；转换只允许发生在 proxy-copy 的 from/to 里，否则「填的」
-		// 和「存的」会各长一套规则。
+		// 「Cookie 与代理」区块（cookie-proxy rc.21 → 1.21.3 抽屉化 + 列表化）。
+		// 单独组件而不是塞进 FAM_FIELD_GROUPS：proxyGroup 是**数组**，字段网格里的
+		// str 只写字符串。数组的读 / 校验 / 写全部走 proxy-locale 的纯函数，界面这一层
+		// 只负责「一行一值 + ×」的渲染，否则「填的」「存的」「探测的」会长出三套规则。
+		// 折叠态与 FamGroup 同源（readFold / writeFold，键 gProxy，只进 localStorage）：
+		// 收起时**整段不渲染**，不是 CSS 隐藏 —— 隐藏的 input 仍会被 Tab 聚焦。
 		function FamProxyBlock(props: any) {
 			var h = React.createElement
 			var value = props.value || {}
@@ -1316,41 +1318,113 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 				var dict = proxyDict(_egoLocale)
 				return dict[key] || PROXY_COPY.en[key] || String(key)
 			}
-			var draft = React.useState(proxyGroupToText(value.proxyGroup))
-			var text = draft[0], setText = draft[1]
-			React.useEffect(function () { setText(proxyGroupToText(props.value && props.value.proxyGroup)) },
-				[JSON.stringify((props.value && props.value.proxyGroup) || [])])
+			var foldState = React.useState(function () { return readFold('gProxy') })
+			var open = foldState[0], setOpen = foldState[1]
+			// 输入草稿与「已存列表」是两个状态：增删只提交整组、**绝不回填草稿**，
+			// 否则用户正在输入的那一行会被下一次渲染清掉（风险 §2）。
+			var draftState = React.useState('')
+			var entry = draftState[0], setEntry = draftState[1]
+			var errState = React.useState('')
+			var errKey = errState[0], setErrKey = errState[1]
+			var rows = proxyRowsOf(value.proxyGroup)
 			var headStyle = { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,.9))', padding: '2px 0 4px' }
+			var chevronStyle = { fontSize: '10px', lineHeight: '16px', flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.8))' }
 			var descStyle = { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.8))', lineHeight: 1.5 }
 			var inputStyle = { width: '100%', font: 'inherit', color: 'inherit', background: 'var(--dsw-alias-bg-module-platform, rgba(127,127,127,.08))', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', borderRadius: '8px', padding: '5px 10px', boxSizing: 'border-box' }
-			var rowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '6px 0' }
-			return h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.25))', paddingTop: '6px', display: 'grid', gap: '4px' } },
-				h('div', { style: headStyle }, t('groupTitle')),
-				h('div', { style: descStyle }, t('groupHint')),
-				h('div', { style: descStyle }, t('plaintext')),
-				h('div', { style: rowStyle },
-					h('span', { style: { fontSize: '13px' } }, t('modeLabel')),
-					h('select', {
-						value: String(value.proxyMode || 'auto'), disabled: !writable, style: inputStyle,
-						onChange: function (e: any) { void commitField(props.scope, 'proxyMode', e.target.value) },
-					},
-						h('option', { value: 'auto' }, t('modeAuto')),
-						h('option', { value: 'proxy' }, t('modeProxy')),
-						h('option', { value: 'direct' }, t('modeDirect')))),
-				h('div', { style: { display: 'grid', gap: '2px', padding: '6px 0' } },
-					h('span', { style: { fontSize: '13px' } }, t('groupLabel')),
-					h('input', {
-						type: 'text', value: text, disabled: !writable, style: inputStyle,
-						onChange: function (e: any) { setText(e.target.value) },
-						onBlur: function () { void commitField(props.scope, 'proxyGroup', proxyGroupFromText(text)) },
-						onKeyDown: function (e: any) { if (e.key === 'Enter') void commitField(props.scope, 'proxyGroup', proxyGroupFromText(text)) },
-					}),
-					h('span', { style: descStyle }, t('groupHintInput'))),
-				h('div', { style: rowStyle },
-					h('span', { style: { fontSize: '13px' } }, t('timeoutLabel')),
-					h(FamNumInput, { f: { k: 'proxyProbeTimeoutMs', min: 200, max: 30000, step: 100 }, v: value.proxyProbeTimeoutMs, writable: writable, scope: props.scope })),
-				h('div', { style: descStyle }, t('probeHint')),
-				h('div', { style: descStyle }, t('vaultHint')))
+			// 标签列不折行、不参与压缩；控件列吃掉剩余宽度且允许收缩。
+			// 窄屏下标签被压成「代理模/式」的根因是 select 复用 inputStyle 的 width:100%，
+			// 它作为 flex 子项拿满整行，标签只能折行 —— 只加 nowrap 治不了，必须同时收窄控件。
+			var rowStyle = { display: 'flex', alignItems: 'center', gap: '12px', padding: '6px 0' }
+			var labelStyle = { fontSize: '13px', flex: '0 0 auto', whiteSpace: 'nowrap', paddingRight: '12px' }
+			var controlWrap = { flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }
+			var selectStyle = Object.assign({}, inputStyle, { width: 'auto', maxWidth: '100%' })
+			var btnStyle = { font: 'inherit', fontSize: '12px', cursor: writable ? 'pointer' : 'not-allowed', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', background: 'none', color: 'var(--dsw-alias-label-primary, inherit)', borderRadius: '8px', padding: '3px 9px', flex: '0 0 auto' }
+			var rowValueStyle = { flex: '1 1 auto', minWidth: 0, font: 'inherit', fontSize: '12px', color: 'inherit', background: 'var(--dsw-alias-bg-module-platform, rgba(127,127,127,.08))', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', borderRadius: '8px', padding: '3px 9px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+			function toggle() {
+				var next = !open
+				setOpen(next)
+				writeFold('gProxy', next)
+			}
+			// 写盘唯一通道：整组一次 commitField。宿主 schema 是 z.array(z.string())，
+			// 没有行级 volatile 写，所以任何增删都是「算好整组 → 一次写」（风险 §3）。
+			function writeGroup(next: any) {
+				commitField(props.scope, 'proxyGroup', next).then(function (ok: any) {
+					if (ok === false) setErrKey('errWrite')
+				}, function () { setErrKey('errWrite') })
+			}
+			// Enter 与「添加」共用这一个入口，否则同一项会被加两次（风险 §3）。
+			function tryAdd() {
+				if (!writable) return
+				var raw = String(entry || '').trim()
+				if (raw === '') { setErrKey(''); return }
+				var res = normalizeProxyEntry(raw)
+				if (res.ok === false) { setErrKey(proxyEntryErrorKey(res.error)); return }
+				// 归一化后比较：手写 `127.0.0.1:30987` 与已存的 `http://127.0.0.1:30987` 是同一项。
+				var proxy = res.proxy
+				if (rows.some(function (row: any) { return sameProxyEntry(row, proxy) })) { setErrKey('errDuplicate'); return }
+				if (rows.length >= PROXY_GROUP_MAX) { setErrKey('errMax'); return }
+				setErrKey('')
+				setEntry('')
+				writeGroup(rows.concat([proxy]))
+			}
+			function removeAt(idx: number) {
+				if (!writable) return
+				setErrKey('')
+				writeGroup(rows.filter(function (_row: any, i: number) { return i !== idx }))
+			}
+			return h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.25))', paddingTop: '6px' } },
+				h('button', { type: 'button', onClick: toggle, 'aria-expanded': open, 'aria-label': t('groupTitle'),
+					style: { display: 'flex', alignItems: 'center', gap: '6px', width: '100%',
+						background: 'none', border: 'none', padding: 0, margin: 0,
+						cursor: 'pointer', font: 'inherit', textAlign: 'left', color: 'inherit' } },
+					h('span', { style: chevronStyle }, open ? '\u25be' : '\u25b8'),
+					h('span', { style: Object.assign({}, headStyle, { flex: '1 1 auto', minWidth: 0 }) }, t('groupTitle')),
+					h('span', { style: { fontSize: '10px', flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,.7))' } },
+						open ? '' : t('itemCount').replace('{n}', String(rows.length)))),
+				// 收起 = 整段不渲染（与 FamGroup 同策略）。
+				open
+					? h('div', { style: { display: 'grid', gap: '4px' } },
+						h('div', { style: descStyle }, t('groupHint')),
+						h('div', { style: descStyle }, t('plaintext')),
+						h('div', { style: rowStyle },
+							h('span', { style: labelStyle }, t('modeLabel')),
+							h('div', { style: controlWrap },
+								h('select', {
+									value: String(value.proxyMode || 'auto'), disabled: !writable, style: selectStyle,
+									onChange: function (e: any) { void commitField(props.scope, 'proxyMode', e.target.value) },
+								},
+									h('option', { value: 'auto' }, t('modeAuto')),
+									h('option', { value: 'proxy' }, t('modeProxy')),
+									h('option', { value: 'direct' }, t('modeDirect'))))),
+						h('div', { style: { display: 'grid', gap: '4px', padding: '6px 0' } },
+							h('span', { style: { fontSize: '13px' } }, t('groupLabel')),
+							rows.length === 0
+								? h('div', { style: descStyle }, t('emptyList'))
+								: h('div', { style: { display: 'grid', gap: '4px' } },
+									rows.map(function (row: any, idx: number) {
+										return h('div', { key: row + '#' + String(idx), style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+											h('span', { style: rowValueStyle, title: row }, row),
+											h('button', { type: 'button', disabled: !writable, title: t('removeLabel'),
+												'aria-label': t('removeLabel'), style: btnStyle,
+												onClick: function () { removeAt(idx) } }, '\u00d7'))
+									})),
+							h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', paddingTop: '2px' } },
+								h('input', {
+									type: 'text', value: entry, disabled: !writable, placeholder: t('addPlaceholder'),
+									style: Object.assign({}, inputStyle, { flex: '1 1 180px', width: 'auto', minWidth: 0, fontSize: '12px', padding: '4px 8px' }),
+									onChange: function (e: any) { setEntry(e.target.value); if (errKey) setErrKey('') },
+									onKeyDown: function (e: any) { if (e.key === 'Enter') { e.preventDefault(); tryAdd() } },
+								}),
+								h('button', { type: 'button', disabled: !writable, style: btnStyle, onClick: tryAdd }, t('addButton'))),
+							errKey ? h('div', { style: { fontSize: '11px', color: '#ff453a' } }, t(errKey).replace('{n}', String(PROXY_GROUP_MAX))) : null,
+							h('span', { style: descStyle }, t('groupHintInput'))),
+						h('div', { style: rowStyle },
+							h('span', { style: labelStyle }, t('timeoutLabel')),
+							h('div', { style: controlWrap },
+								h(FamNumInput, { f: { k: 'proxyProbeTimeoutMs', min: 200, max: 30000, step: 100 }, v: value.proxyProbeTimeoutMs, writable: writable, scope: props.scope }))),
+						h('div', { style: descStyle }, t('probeHint')),
+						h('div', { style: descStyle }, t('vaultHint')))
+					: null)
 		}
 
 		function FamilySettingsCard(props: any) {

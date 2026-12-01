@@ -1,13 +1,15 @@
 /**
- * src/client/proxy-copy.ts — 「Cookie 与代理」区块的词条（zh/en 双份）。
+ * src/client/proxy-locale.ts — 「Cookie 与代理」区块的词条（zh/en 双份）+ 纯函数。
  *
  * 为什么单独一个文件：本仓的 locale 守卫（`tests/locale-guard.test.ts`）对
  * 客户端源码做硬编码中文棘轮，index.ts 里每一条中文字面量都计进基线。文件名含
- * `copy` 即被守卫视为译文所在处，因此词条放这里既不抬高基线，也不丢词条。
+ * `locale` 即被守卫视为译文所在处，因此词条放这里既不抬高基线，也不丢词条。
  *
- * 这里同时放两个纯函数：代理组的「逗号串 ↔ 数组」转换。面板写的是整组数组
- * （`scope.set('proxyGroup', string[])`），而输入框只有字符串，转换必须只有一处，
- * 否则「用户填的」和「存进去的」会各自进化。
+ * 纯函数也放这里，index.ts 只引用：面板从不自己做数组归一化，否则「用户填的」
+ * 「存进去的」「探测用的」会各自进化成三套规则。校验的**权威**仍是宿主
+ * `src/proxy-group.ts` 的 `parseProxy`（它还管判定端点与降级语义）；本文件的
+ * `normalizeProxyEntry` 只是它的客户端镜像 —— 客户端 bundle 不能 import host 半
+ * （会把 node:net / node:tls 拖进浏览器），但「面板随便存、探测时才报错」体验太差。
  */
 
 export const PROXY_COPY: { zh: Record<string, string>; en: Record<string, string> } = {
@@ -19,8 +21,19 @@ export const PROXY_COPY: { zh: Record<string, string>; en: Record<string, string
     modeAuto: 'auto（能选就选，选不到降级直连并警告）',
     modeProxy: 'proxy（必须有可用代理，否则失败）',
     modeDirect: 'direct（永不挂代理）',
-    groupLabel: '代理组（逗号分隔，按顺序探测）',
-    groupHintInput: '例：127.0.0.1:30987, http://127.0.0.1:7890 —— 只支持 HTTP CONNECT，写 https:// 会明确报错。',
+    groupLabel: '代理组（逐条添加，按顺序探测）',
+    groupHintInput: '例：127.0.0.1:30987 或 http://host:port —— 只支持 HTTP CONNECT，写 https:// 会明确报错。',
+    emptyList: '还没有代理项；空列表 = 按「代理模式」直接降级。',
+    addPlaceholder: '输入一条，回车加入',
+    addButton: '添加',
+    removeLabel: '删除这一条',
+    itemCount: '{n} 项',
+    errScheme: '只支持 HTTP CONNECT：https:// 用不了，改成 http://host:port',
+    errHostPort: '缺端口：写成 host:port，例如 127.0.0.1:30987',
+    errFormat: '不是合法地址：用 host:port 或 http://host:port',
+    errDuplicate: '已经加过这一条了',
+    errMax: '最多 {n} 条，先删一条再加',
+    errWrite: '写入失败，宿主拒绝了这次修改',
     timeoutLabel: '探测超时（毫秒）',
     probeHint: '想看每个候选的出海/回国实测矩阵，调 bcdp_proxy op=probe（op=status 只读缓存、不联网）。',
     vaultHint: '库里的域与条数：bcdp_vault op=list；抓取/注入：op=capture / op=inject / op=bridge。',
@@ -33,15 +46,92 @@ export const PROXY_COPY: { zh: Record<string, string>; en: Record<string, string
     modeAuto: 'auto (use one when it works, else degrade to direct with a warning)',
     modeProxy: 'proxy (a working proxy is mandatory, otherwise fail)',
     modeDirect: 'direct (never use a proxy)',
-    groupLabel: 'Proxy group (comma separated, probed in order)',
-    groupHintInput: 'e.g. 127.0.0.1:30987, http://127.0.0.1:7890 — HTTP CONNECT only; an https:// prefix is an explicit error.',
+    groupLabel: 'Proxy group (add one by one, probed in order)',
+    groupHintInput: 'e.g. 127.0.0.1:30987 or http://host:port — HTTP CONNECT only; an https:// prefix is an explicit error.',
+    emptyList: 'No proxy yet; an empty list degrades straight away, per the proxy mode.',
+    addPlaceholder: 'Type one entry, press Enter',
+    addButton: 'Add',
+    removeLabel: 'Remove this entry',
+    itemCount: '{n} items',
+    errScheme: 'HTTP CONNECT only: https:// cannot be used — write http://host:port',
+    errHostPort: 'Missing port: write host:port, e.g. 127.0.0.1:30987',
+    errFormat: 'Not a valid address: use host:port or http://host:port',
+    errDuplicate: 'That entry is already in the list',
+    errMax: 'At most {n} entries — remove one first',
+    errWrite: 'Write failed: the host rejected this change',
     timeoutLabel: 'Probe timeout (ms)',
     probeHint: 'For the per-candidate overseas/domestic matrix call bcdp_proxy op=probe (op=status only reads the cache, no network).',
     vaultHint: 'Domains and counts: bcdp_vault op=list; capture/inject: op=capture / op=inject / op=bridge.',
   },
 }
 
-/** `['a','b']` → `'a, b'` — the exact text the input box shows. */
+/** Upper bound on one proxy group — same order of magnitude as `links` (32). */
+export const PROXY_GROUP_MAX = 16
+
+/** Why an entry was rejected. Codes, not sentences: the copy lives in PROXY_COPY. */
+export type ProxyEntryError = 'empty' | 'scheme' | 'host-port' | 'format'
+
+/**
+ * Client-side mirror of the host's `parseProxy` (src/proxy-group.ts).
+ *
+ * Same shape on purpose: `host:port` and `http://host:port` normalise to
+ * `http://host:port`; any other scheme is an explicit `scheme` error (these
+ * proxies are CONNECT tunnels, so `https://` is a real mistake, not a typo);
+ * a missing port is `host-port`. Anything the URL parser cannot read is
+ * `format`. The authority on "is this usable" stays with the host.
+ */
+export function normalizeProxyEntry(raw: unknown): { ok: true; proxy: string } | { ok: false; error: ProxyEntryError } {
+  const text = String(raw ?? '').trim()
+  if (text === '') return { ok: false, error: 'empty' }
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`
+  let url: URL
+  try {
+    url = new URL(withScheme)
+  } catch {
+    return { ok: false, error: 'format' }
+  }
+  if (url.protocol !== 'http:') return { ok: false, error: 'scheme' }
+  if (url.hostname === '' || url.port === '') return { ok: false, error: 'host-port' }
+  return { ok: true, proxy: `http://${url.hostname}:${url.port}` }
+}
+
+/**
+ * Whether two entries name the same proxy. Compared after normalisation, so a
+ * manual `127.0.0.1:30987` and a stored `http://127.0.0.1:30987` are one entry.
+ */
+export function sameProxyEntry(a: unknown, b: unknown): boolean {
+  const left = normalizeProxyEntry(a)
+  const right = normalizeProxyEntry(b)
+  if (left.ok && right.ok) return left.proxy === right.proxy
+  return String(a ?? '').trim() === String(b ?? '').trim()
+}
+
+/** Copy key for a rejected entry — the panel never builds a sentence itself. */
+export function proxyEntryErrorKey(code: string): string {
+  if (code === 'scheme') return 'errScheme'
+  if (code === 'host-port') return 'errHostPort'
+  return 'errFormat'
+}
+
+/** Stored value → display rows: trim, drop blanks, de-duplicate, keep order. */
+export function proxyRowsOf(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    const text = String(item ?? '').trim()
+    if (text === '') continue
+    if (out.some((row) => sameProxyEntry(row, text))) continue
+    out.push(text)
+  }
+  return out
+}
+
+/**
+ * `['a','b']` → `'a, b'` — the comma text the *old* panel showed.
+ *
+ * Kept because the host half and older call sites still speak comma strings;
+ * the settings panel no longer uses either converter (it edits rows).
+ */
 export function proxyGroupToText(group: readonly unknown[] | undefined): string {
   if (!Array.isArray(group)) return ''
   return group.map((item) => String(item ?? '').trim()).filter((item) => item !== '').join(', ')
@@ -61,8 +151,8 @@ export function proxyGroupFromText(text: unknown): string[] {
  * Pick the dictionary for a locale.
  *
  * Deliberately lives HERE and not in index.ts: the locale guard counts inline
- * `zh ? … : …` pairs in the client entry as A-pair debt, while a `*copy` file is
- * treated as a translation site. One helper keeps the caller free of the pair.
+ * `zh ? … : …` pairs in the client entry as A-pair debt, while a `*locale` file
+ * is treated as a translation site. One helper keeps the caller free of the pair.
  */
 export function proxyDict(locale: string | undefined): Record<string, string> {
   return locale === 'zh' ? PROXY_COPY.zh : PROXY_COPY.en
