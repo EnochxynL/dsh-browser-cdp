@@ -1,3 +1,12 @@
+## 1.21.0-rc.3 (2026-12-01)
+
+**Cookie 库第 3 步：合并写入语义。**
+
+- `upsertCookies`：同 `name + domain + path` **原地覆盖**，不同 path 视为两条；返回 `{added, replaced, skipped}`。
+- 非法条目只计数不进库；全非法时不落盘（不留空文件）。
+- 同一 host 的 `.example.com` 与 `example.com` 归一个桶（`domainKey` 去点归一）。
+- 4 条单测（合计 11 条）。
+
 ## 1.21.0-rc.2 (2026-12-01)
 
 **Cookie 库第 2 步：读 + 原子写。**
