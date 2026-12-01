@@ -1,3 +1,12 @@
+## 1.21.0-rc.10 (2026-12-01)
+
+**Cookie 桥第 3 步：`injectCookiesFromVault` —— 从库注入。**
+
+- `injectCookiesFromVault`：读库 → 按目标域过滤（复用 `cookieMatchesDomains`）→ 滤过期 → **复用** `toCookieParam` 转 CDP 参数 → 分批 `Storage.setCookies`。
+- `BATCH` 从 `login-import.ts` 提为 `export const COOKIE_BATCH`，桥直接复用同一个数字，不复制第二份。
+- 空库不建连接（省一次 socket）；失败返回 `{ ok: false }` 不抛；`skippedExpired` 单独计数，面板能解释「为什么注入条数比库里少」。
+- 7 条单测：参数形状（vault 字段不外泄）、session cookie 不发 `expires`、过期拒发、跨域围栏、201 条分两批（200+1）、空库不连接、死 socket 报错。
+
 ## 1.21.0-rc.9 (2026-12-01)
 
 **Cookie 桥第 2 步：`captureCookiesToVault` —— 从 CDP 抓进库。**
