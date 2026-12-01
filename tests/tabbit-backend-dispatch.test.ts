@@ -418,7 +418,8 @@ describe("bcdp_status reports the channel and the injection face", () => {
     const { run, handles } = mountTabbit();
     const { value } = await run("bcdp_status", {});
     expect(handles.size).toBe(value.toolFace.live);
-    expect(value.toolFace.live + value.toolFace.sealed).toBe(35);
+    // 1.21.0: bcdp_vault (session) + bcdp_proxy (act) join the surface.
+    expect(value.toolFace.live + value.toolFace.sealed).toBe(37);
     expect(handles.has("bcdp_cdp")).toBe(false);
     expect(handles.has("bcdp_download")).toBe(false);
   });

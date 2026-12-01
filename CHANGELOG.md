@@ -1,3 +1,30 @@
+## 1.21.0 (2026-12-01)
+
+**Cookie 桥 + 代理组 fallback：把「登录态」和「出口」都变成可检查、可降级的东西。**
+
+本版是 `.agents/plans/browser-cookie-proxy` 的收口（22 个 rc）。用户/上层可见：
+
+- **Cookie 库（F3）**：插件自持 `cookie-vault.json`（`resolveEgoStateDir()` 下，tmp→.bak→rename 原子写，POSIX 0600）。
+  六个函数面：读写 / 合并（同 name+domain+path 覆盖）/ 按域取（滤过期）/ 清理 / 删域 / 盘点。
+  **值永不进日志、错误或摘要**：零泄露门是静态（模块内无一处 console/logger）+ 动态（全链路金丝雀）双检。
+- **Cookie 桥（F1）**：`captureCookiesToVault` / `injectCookiesFromVault` / `bridgeCookies`，全部走 CDP
+  `Storage.getCookies` / `setCookies`（复用 `toCookieParam` 与 `COOKIE_BATCH`，不复制粘贴）。
+  按域围栏（A 站 cookie 绝不注入 B 站）、过期跳过并计数、分批写入；`BackendRuntime.supportsCookieBridge`
+  在 5 个通道上明示能力（lightpanda 未实测 → false，不在未验证的能力上许愿）。
+- **代理组（F2）**：`proxyGroup` / `proxyMode` / `proxyProbeTimeoutMs` 三字段；`probeProxy` 双端点
+  （Google 出海 + 百度回国）七态判定，**把「<1s 的 000」与「≈超时的 000」分开**；
+  `selectProxyFor(purpose)` 按用途选（外网引擎只认海外可达，国内引擎只认回国可达），30s 缓存；
+  三态语义：`auto` 降级直连并给原因、`proxy` 硬失败、`direct` 永不挂。
+- **接槽**：取槽前 `resolveSlotProxy` 决定出口，复用 egress 既有的 `record.proxy` 比对（换代理=杀旧建新），
+  **没有新增槽逻辑**；返回值带 `proxySource` 与 `degradedReason`，降级是一句可透传的话，不是一条日志。
+- **工具面**：`bcdp_vault`（list/purge/remove/capture/inject/bridge，答案无值）与 `bcdp_proxy`
+  （probe 重跑双端点 / status 只读缓存不联网）；`bcdp_doctor` 加 cookie 库体量与代理组体检（含三种「没有代理」的区分）。
+- **面板**：设置卡「Cookie 与代理」区块（模式 / 代理组 / 探测超时 + 明文存放警示 + 探测指引）。
+
+回归门禁：`tsc -p tsconfig.json` + `tsconfig.client.json` 干净；vitest **1720 passed / 15 skipped**（150 文件）。
+工具面：37 个工具，schema 天花板显式抬到 25,500（账目写在 `tests/ego-surface.test.ts`）。
+文档：`docs/cookie-bridge-and-proxy-group.md`。
+
 ## 1.21.0-rc.22 (2026-12-01)
 
 **工具面第 3 步：`bcdp_doctor` 加 cookie 库与代理组体检 → Phase 4 收口。**

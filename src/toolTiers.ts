@@ -61,7 +61,6 @@ const ACT = [
   'bcdp_tab',
   'bcdp_status',
   'bcdp_doctor',
-  'bcdp_proxy',
 ] as const
 const OBSERVE = [
   'bcdp_screenshot',
@@ -69,6 +68,7 @@ const OBSERVE = [
   'bcdp_read_element',
   'bcdp_js',
   'bcdp_snapshot',
+  'bcdp_proxy',
 ] as const
 const WAIT = [
   'bcdp_wait',
