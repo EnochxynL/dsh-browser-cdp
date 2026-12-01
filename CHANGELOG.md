@@ -1,3 +1,34 @@
+## 1.21.3-rc.1 (2026-12-01)
+
+**「Cookie 与代理」区块三项修正：标签折行 / 裸区块不参与折叠 / 逗号输入框改列表。**
+
+用户截图指出的三处（计划 `.agents/plans/cookie-proxy-panel-polish`）：
+
+1. **渲染 bug**：`代理模式` 标签被挤成「代理模 / 式」两行、`探测超时` 的数字框被推到最右与上面整行输入不对齐。
+   根因是控件复用 `inputStyle` 的 `width:100%` 当 flex 子项 —— 它拿满整行，标签只能折行。
+   修法：标签列 `flex:0 0 auto` + `white-space:nowrap`，控件列 `flex:1 1 auto` + `minWidth:0`，
+   下拉框 `width:auto`；超时行同样包一层控件列，左边缘与上方整行输入对齐、控件垂直居中。
+2. **抽屉化**：该区块此前是裸区块、不参与其它四组的折叠机制。现在复用 `FamGroup` 的
+   `readFold/writeFold` 原语（键 `bcdp.settings.fold.gProxy`，**只进 localStorage、不落宿主配置**），
+   收起时**整段不渲染**（不是 CSS 隐藏：隐藏的 input 仍会被 Tab 聚焦），折叠态标题右侧显示项数。
+3. **代理组改列表编辑**：一个逗号分隔输入框 → 「输入一条 → Enter/「添加」入列 → 每项右侧 `×` 删除」。
+   加入时经 `normalizeProxyEntry` 归一化成 `http://host:port`（面板显示 = 库里存值 = 探测输入，三者同形），
+   三种 inline 错误分开报：格式错 / 重复项（归一化后比较）/ 超限（最多 16 条），
+   `https://` 明确提示「只支持 HTTP CONNECT」。只读 scope 下输入框与 `×` 均禁用。
+
+写盘只有一条通道：每次增删都是**整组**一次 `commitField(scope,'proxyGroup',next)`
+（宿主 schema 是 `z.array(z.string())`，没有行级 volatile 写）；输入草稿是独立状态，
+不回填，正在输入的一行不会被下一次渲染清掉。
+
+约束守住：新文案只进 `src/client/proxy-locale.ts`（A-pair 仍 82，C-ui 仍 148）；
+`normalizeProxyEntry/proxyRowsOf/sameProxyEntry/proxyEntryErrorKey` 也在该文件，
+客户端不 import host 半（`parseProxy` 带 `node:net/node:tls`，拖进浏览器 bundle 就废了）——
+校验权威仍是宿主 `parseProxy`，面板只挡明显错误。
+
+测试：新增 `tests/proxy-panel-contract.test.ts`（12 条源码契约：折行修法 / 折叠键与「收起不渲染」/
+单一写通道 / 只读禁用 / 草稿不被回填）与 `tests/proxy-locale.test.ts` 的归一化、去重、错误码映射用例
+（共 +26）。全量 `npx vitest run` 1751 passed / 15 skipped；`npm run typecheck` 干净。
+
 ## 1.21.2 (2026-12-01)
 
 **修一个会让「取槽前探测」永久卡住的真 bug：`getThroughProxy` 可以永不落定。**
