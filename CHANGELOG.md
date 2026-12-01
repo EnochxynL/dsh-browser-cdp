@@ -10,6 +10,27 @@
 
 # Changelog
 
+## 1.20.0-rc.15 (2026-12-01)
+
+**`browserProxy` 真正接上浏览器：`resolveEgoEnv` 桥接 `EGO_LINUX_PROXY`（task_4.2）。**
+
+rc.14 只让字段存得下、写得进；浏览器还不会走它。本 rc 补上最后一段线。
+
+- `resolveEgoEnv` 在 `chromeArgs → EGO_LINUX_EXTRA_ARGS` 之后、`isolateSpaces` 之前加一段：
+  `cfg.browserProxy` 非空 → `env.EGO_LINUX_PROXY`。vendored runtime 据此展开
+  `--proxy-server=<proxy>` **加** loopback/私网 bypass 串（`chrome.mjs:851-860`）——
+  这个配对正是 `chromeArgs` 里 `--proxy-server` 被 BLOCKED 的原因：单塞一个 flag 会丢掉 bypass，
+  把 CDP 控制通道一起塞进代理。
+- **用户已设的 `EGO_LINUX_PROXY` 优先**，规则与 `chromeArgs` / `EGO_LINUX_CHROME` 完全一致：
+  「一个 shell 一个代理」不需要动设置。
+- 值再 trim 一次：`resolveConfig` 已 trim，但 `Partial<ResolvedConfig>` 的手工构造（测试/嵌入方）
+  仍可能带空格，而空格会让整串变成畸形 proxy spec。
+- 作用域：只影响**托管浏览器进程**；CLI 自己的 fetch 流量（doctor 探测、托管下载）不受影响。
+- 测试：`env.test.ts` 40 条（+6：http 形态 / 裸 host:port / trim / 空-纯空白-缺失三态不注入 /
+  用户 env 不被覆盖 / 与 `chromeArgs` 互不干扰）。
+
+下一步 rc.16 / task_4.3：`bcdp_doctor` 报「当前生效代理」+ 全部实例池槽状态 → Phase 4 收口。
+
 ## 1.20.0-rc.14 (2026-12-01)
 
 **Phase 4 开工：托管浏览器有了自己的代理字段（`config.browserProxy`）。**
