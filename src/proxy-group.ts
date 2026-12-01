@@ -191,3 +191,75 @@ export async function probeProxyGroup(
 ): Promise<ProxyCandidate[]> {
   return await Promise.all((group || []).map((raw) => probeProxy(raw, opts)))
 }
+/** One selection answer. `proxy: null` means "go direct". */
+export interface ProxySelection {
+  proxy: string | null
+  candidate: ProxyCandidate | null
+  degraded: boolean
+  degradedReason: string
+}
+
+const DEFAULT_CACHE_MS = 30_000
+
+/**
+ * Probe results are cached per (group, timeout) for 30 s. Without it every tool
+ * call would run four CONNECT tunnels against Google and Baidu, which is both
+ * slow and a good way to get rate-limited while debugging.
+ */
+const probeCache = new Map<string, { at: number; candidates: ProxyCandidate[] }>()
+
+/** Drop the cache — what the panel's manual "探测" button does before it re-probes. */
+export function clearProxyProbeCache(): void {
+  probeCache.clear()
+}
+
+function groupKey(group: readonly string[], timeoutMs: number): string {
+  return `${timeoutMs}|${group.join(',')}`
+}
+
+async function cachedProbeGroup(
+  group: readonly string[],
+  timeoutMs: number,
+  cacheMs: number,
+  deps: ProbeDeps | undefined,
+  nowMs: number,
+): Promise<ProxyCandidate[]> {
+  const key = groupKey(group, timeoutMs)
+  const hit = probeCache.get(key)
+  if (hit && nowMs - hit.at < cacheMs) return hit.candidates
+  const candidates = await probeProxyGroup(group, { timeoutMs, deps })
+  probeCache.set(key, { at: nowMs, candidates })
+  return candidates
+}
+
+/**
+ * Pick a proxy for one purpose. `overseas` needs a candidate that actually
+ * reached Google; `domestic` needs one that reached Baidu.
+ *
+ * Selection is by capability, not "first that answers": a domestic-only proxy is
+ * perfectly alive and completely useless for an offshore engine, so the plain
+ * "first reachable" rule would hand back a proxy that fails on first use.
+ */
+export async function selectProxyFor(
+  purpose: 'domestic' | 'overseas',
+  group: readonly string[],
+  opts: { timeoutMs?: number; cacheMs?: number; deps?: ProbeDeps; nowMs?: number } = {},
+): Promise<ProxySelection> {
+  const clean = (group || []).map((raw) => String(raw ?? '').trim()).filter((raw) => raw !== '')
+  if (clean.length === 0) {
+    return { proxy: null, candidate: null, degraded: false, degradedReason: 'proxy group is empty' }
+  }
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const nowMs = opts.nowMs ?? Date.now()
+  const candidates = await cachedProbeGroup(clean, timeoutMs, opts.cacheMs ?? DEFAULT_CACHE_MS, opts.deps, nowMs)
+  const usable = (candidate: ProxyCandidate) =>
+    purpose === 'overseas' ? candidate.overseas.verdict === 'ok' : candidate.domestic.verdict === 'ok'
+  const chosen = candidates.find(usable) ?? null
+  if (chosen) return { proxy: chosen.raw, candidate: chosen, degraded: false, degradedReason: '' }
+  return {
+    proxy: null,
+    candidate: null,
+    degraded: true,
+    degradedReason: `no proxy can reach the ${purpose} endpoint (${candidates.map((c) => `${c.raw}: ${c.verdict}`).join('; ')})`,
+  }
+}
