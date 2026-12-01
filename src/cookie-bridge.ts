@@ -8,8 +8,8 @@
  * quietly "succeeding" with a session that will bounce off `/sorry/`.
  */
 import { CdpClient } from './worker/cdp-client.ts'
-import { cookieMatchesDomains, type CdpCookie } from './login-import.ts'
-import { upsertCookies, type VaultCookie } from './cookie-vault.ts'
+import { COOKIE_BATCH, cookieMatchesDomains, toCookieParam, type CdpCookie } from './login-import.ts'
+import { isExpired, readVault, upsertCookies, type VaultCookie } from './cookie-vault.ts'
 
 /** One end of a bridge: a CDP websocket plus the domains it is allowed to carry. */
 export interface BridgeEndpoint {
@@ -106,6 +106,53 @@ export async function captureCookiesToVault(
     return { ok: true, captured: written.added + written.replaced, domains }
   } catch (error) {
     return { ok: false, captured: 0, domains: [], degraded: false, error: (error as Error)?.message || 'capture failed' }
+  } finally {
+    try { session?.close() } catch { /* ignore */ }
+  }
+}
+/**
+ * Push the vault into the target browser.
+ *
+ * Two rules that are not negotiable (spec 约束): a cookie is only injected into a
+ * domain it was captured from — asking for \`a.com\` must never hand \`b.com\`'s
+ * session to the target — and an expired cookie is skipped, not revived
+ * (\`skippedExpired\` is reported so the panel can say why the count is short).
+ */
+export async function injectCookiesFromVault(
+  target: BridgeEndpoint,
+  stateDir?: string,
+  deps: BridgeDeps = {},
+): Promise<{ ok: boolean; injected: number; skippedExpired: number; error?: string }> {
+  const wsUrl = String(target?.wsUrl || '').trim()
+  if (wsUrl === '') return { ok: false, injected: 0, skippedExpired: 0, error: 'missing CDP websocket URL' }
+
+  const now = Math.floor((deps.now ?? Date.now)() / 1000)
+  const vault = await readVault(stateDir)
+  const params: Record<string, unknown>[] = []
+  let skippedExpired = 0
+  for (const bucket of Object.values(vault.domains)) {
+    for (const cookie of bucket.cookies) {
+      if (!cookieMatchesDomains(cookie.domain, target.domains || [])) continue
+      if (isExpired(cookie, now)) {
+        skippedExpired += 1
+        continue
+      }
+      const param = toCookieParam(cookie as CdpCookie)
+      if (param) params.push(param)
+    }
+  }
+  if (params.length === 0) return { ok: true, injected: 0, skippedExpired }
+
+  const connect = deps.connect ?? connectCdp
+  let session: { client: BridgeClient; close: () => void } | null = null
+  try {
+    session = await connect(wsUrl, CONNECT_TIMEOUT_MS)
+    for (let index = 0; index < params.length; index += COOKIE_BATCH) {
+      await session.client.call('Storage.setCookies', { cookies: params.slice(index, index + COOKIE_BATCH) })
+    }
+    return { ok: true, injected: params.length, skippedExpired }
+  } catch (error) {
+    return { ok: false, injected: 0, skippedExpired, error: (error as Error)?.message || 'inject failed' }
   } finally {
     try { session?.close() } catch { /* ignore */ }
   }

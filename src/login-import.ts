@@ -417,7 +417,9 @@ interface SpawnLike {
 }
 type SpawnHandle = ReturnType<SpawnLike['spawn']>
 
-const BATCH = 200
+/** Cookies per `Storage.setCookies` call. Exported so the cookie bridge reuses the number. */
+export const COOKIE_BATCH = 200
+const BATCH = COOKIE_BATCH
 
 export async function importLoginCookies(opts: LoginImportOptions, deps: { subprocess: SpawnLike }): Promise<LoginImportReport> {
   const timeoutMs = opts.timeoutMs ?? 20_000
