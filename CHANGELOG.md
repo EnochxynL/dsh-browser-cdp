@@ -1,3 +1,13 @@
+## 1.21.0-rc.13 (2026-12-01)
+
+**代理组第 1 步：双端点探测 + `000` 的三分解。**
+
+- 新增 `src/proxy-group.ts`：`probeProxy` 对 `https://www.google.com/`（出海）与 `https://www.baidu.com/`（回国）各发一次 CONNECT+TLS+GET。
+- `ProbeVerdict` 七态：`ok` / `overseas-only` / `domestic-only` / `proxy-unreachable` / `proxy-tunnel-failed` / `target-timeout` / `none`。
+- **`000` 不是一种状态**：<1s 且 `Could not connect` = 代理没起来；`CONNECT tunnel failed, 500` = 代理活着但不让隧道；≈超时 = 代理活着、目标出不去。三者修法不同，所以判定看耗时 + 错误文本。
+- `parseProxy` 归一化 `host:port` → `http://host:port`；`https://` 前缀**明确报错**（这类代理是 HTTP CONNECT，写 https:// 只会得到一个像死代理的 000）。
+- 传输层可注入（`ProbeDeps.probe`），11 条单测用四种实测形态做 fixture，不联网。
+
 ## 1.21.0-rc.12 (2026-12-01)
 
 **Cookie 桥第 5 步：边界套件 → Phase 2（F1）收口。**
