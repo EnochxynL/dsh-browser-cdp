@@ -10,6 +10,10 @@
  *      throw: a broken file must not brick the host.
  */
 
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { resolveEgoStateDir } from './login-import.ts'
+
 /** One captured cookie. Field names follow CDP `Network.Cookie` (findings §1.2). */
 export interface VaultCookie {
   name: string
@@ -43,3 +47,112 @@ export interface CookieVault {
 
 /** The only schema version this build understands. */
 export const VAULT_VERSION = 1 as const
+
+/** Where the vault lives, plus the two scratch names an atomic write needs. */
+export function vaultPaths(stateDir?: string): { file: string; tmp: string; bak: string } {
+  const dir = stateDir && stateDir !== '' ? stateDir : resolveEgoStateDir()
+  const file = join(dir, 'cookie-vault.json')
+  return { file, tmp: `${file}.tmp`, bak: `${file}.bak` }
+}
+
+export function emptyVault(): CookieVault {
+  return { version: VAULT_VERSION, domains: {} }
+}
+
+/**
+ * Read the vault. Never throws: a missing, empty or corrupt main file falls back
+ * to the `.bak` snapshot of the previous write, and only then to an empty vault.
+ */
+export async function readVault(stateDir?: string): Promise<CookieVault> {
+  const { file, bak } = vaultPaths(stateDir)
+  return parseVaultFile(file) ?? parseVaultFile(bak) ?? emptyVault()
+}
+
+/**
+ * Replace the vault atomically: write `.tmp`, keep the previous file as `.bak`,
+ * then rename — a crash mid-write leaves either the old file or the old backup,
+ * never a half-written JSON.
+ */
+export async function writeVault(vault: CookieVault, stateDir?: string): Promise<void> {
+  const { file, tmp, bak } = vaultPaths(stateDir)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(tmp, JSON.stringify({ version: VAULT_VERSION, domains: vault?.domains ?? {} }, null, 2), 'utf8')
+  if (existsSync(file)) {
+    try {
+      copyFileSync(file, bak)
+    } catch {
+      // A stale backup beats losing the previous snapshot, but neither is worth
+      // failing the write: the new file is about to replace it anyway.
+    }
+  }
+  renameSync(tmp, file)
+}
+
+// ── parsing / normalising (private) ─────────────────────────────────────────
+
+/** Domain bucket key: no leading dot, lower case — `.A.com` and `a.com` share one bucket. */
+function domainKey(domain: string): string {
+  return String(domain || '').replace(/^\./, '').trim().toLowerCase()
+}
+
+function parseVaultFile(file: string): CookieVault | null {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  if (text.trim() === '') return null
+  try {
+    return normalizeVault(JSON.parse(text))
+  } catch {
+    return null
+  }
+}
+
+function normalizeVault(raw: unknown): CookieVault | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const box = raw as { domains?: unknown }
+  const src = box.domains && typeof box.domains === 'object' && !Array.isArray(box.domains)
+    ? box.domains as Record<string, unknown>
+    : {}
+  const domains: Record<string, VaultDomain> = {}
+  for (const [key, value] of Object.entries(src)) {
+    if (!value || typeof value !== 'object') continue
+    const bucket = value as { domain?: unknown; cookies?: unknown; updatedAt?: unknown }
+    const cookies: VaultCookie[] = []
+    for (const entry of Array.isArray(bucket.cookies) ? bucket.cookies : []) {
+      const cookie = normalizeCookie(entry)
+      if (cookie) cookies.push(cookie)
+    }
+    if (cookies.length === 0) continue
+    domains[key] = {
+      domain: typeof bucket.domain === 'string' && bucket.domain !== '' ? bucket.domain : key,
+      cookies,
+      updatedAt: typeof bucket.updatedAt === 'number' ? bucket.updatedAt : 0,
+    }
+  }
+  return { version: VAULT_VERSION, domains }
+}
+
+/** Validate one stored cookie. A cookie without name / domain / value is dropped, not repaired. */
+function normalizeCookie(raw: unknown): VaultCookie | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const c = raw as Record<string, unknown>
+  if (typeof c.name !== 'string' || c.name === '') return null
+  if (typeof c.domain !== 'string' || c.domain === '') return null
+  if (typeof c.value !== 'string') return null
+  const out: VaultCookie = {
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    path: typeof c.path === 'string' && c.path !== '' ? c.path : '/',
+    capturedAt: typeof c.capturedAt === 'number' ? c.capturedAt : 0,
+  }
+  if (typeof c.expires === 'number' && c.expires > 0) out.expires = c.expires
+  if (c.httpOnly === true) out.httpOnly = true
+  if (c.secure === true) out.secure = true
+  if (c.sameSite === 'Strict' || c.sameSite === 'Lax' || c.sameSite === 'None') out.sameSite = c.sameSite
+  if (typeof c.source === 'string' && c.source !== '') out.source = c.source
+  return out
+}
