@@ -94,6 +94,7 @@ import {
   type TabbitTab,
 } from './cdp/tabbit-cli-link.ts'
 import { TABBIT_CLI_SUPPORTED, backendKindOf } from './toolKinds.ts'
+import { runVaultOp } from './vault-tool.ts'
 import { setObscuraExecutor } from './runtime/obscura-runtime.ts'
 import { disposeObscuraSession, executeObscuraTool, obscuraSessionFor } from './obscura/tools.ts'
 import { createReceiptLedger, describeReceipts, chooseTabbitWindow, TABBIT_RECEIPT_QUOTA, TABBIT_RECYCLE_AT } from './cdp/tabbit-receipts.ts'
@@ -6225,6 +6226,35 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
         return { ok: true, report: lines.join('\n') }
       },
       presentCall: () => ({ card: 'generic', title: 'bcdp_doctor', kind: 'other', rawInput: null }),
+    } as unknown as DefineToolOpts),
+  )
+  // cookie-proxy F3/F1 的工具面（rc.18）：库管理 + 桥，一个 op 开关。
+  // 返回值里**永远没有 cookie 值**：只有计数、域名、时间戳与错误文本。
+  reg(
+    defineTool({
+      name: 'bcdp_vault',
+      description:
+        "Cookie vault + cookie bridge. op=list|purge|remove manage the stored domains (counts only, never values); op=capture|inject|bridge move cookies between CDP browsers through the vault. Needs CDP: without it the capture reports the degraded limit instead of silently keeping only the non-HttpOnly half.",
+      parameters: {
+        op: { type: 'string', required: true, description: 'list|purge|remove|capture|inject|bridge' },
+        domain: { type: 'string', description: 'remove: bucket to forget.' },
+        domains: { type: 'string', description: 'Comma-separated carry list; empty = all.' },
+        sourceWsUrl: { type: 'string', description: 'capture/bridge: read-from CDP ws.' },
+        targetWsUrl: { type: 'string', description: 'inject/bridge: write-to CDP ws.' },
+        label: { type: 'string', description: 'capture: provenance tag.' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          // Field set depends on op; only the counts every op can promise are declared.
+          additionalProperties: true,
+          properties: { ...FAILURE_PROPS, ok: { type: 'boolean', required: true }, total: { type: 'number' }, removed: { type: 'number' }, captured: { type: 'number' }, injected: { type: 'number' }, skippedExpired: { type: 'number' } },
+        },
+        render: renderText,
+      },
+      timeoutMs: 30_000,
+      execute: async (args: Record<string, unknown>) => runVaultOp(String(args.op ?? ''), args),
+      presentCall: () => ({ card: 'generic', title: 'bcdp_vault', kind: 'other', rawInput: null }),
     } as unknown as DefineToolOpts),
   )
   reg(

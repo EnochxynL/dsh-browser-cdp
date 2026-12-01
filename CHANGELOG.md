@@ -1,3 +1,14 @@
+## 1.21.0-rc.18 (2026-12-01)
+
+**工具面第 1 步：`bcdp_vault`（库管理 + 桥，一个 op 开关）。**
+
+- 新增 `src/vault-tool.ts`：`op=list|purge|remove|capture|inject|bridge`。
+  `list` 只回域/条数/快照年龄，`purge` 回清掉的条数，`capture/inject/bridge` 回条数与错误文本 —— **永远没有 cookie 值**。
+- 未支持的 op 直接回「可选 op 清单」，不假装做了事；`capture/inject/bridge` 缺 wsUrl 就报缺，不去猜。
+- 工具分级放进 **session 批**（登录态族）：lazy 模式下解锁到这一批才出现。
+- 工具面预算：`bcdp_vault` 实测 +2,673 字符，天花板从 24,094 显式抬到 **25,500**（含理由与账目，仍然会拦住「顺手加一句」）。
+- 6 条单测：list 不回值、purge 计数、remove 语义、缺 wsUrl、注入传输层的完整 bridge（且答案不含金丝雀）、非法 op。
+
 ## 1.21.0-rc.17 (2026-12-01)
 
 **代理组第 5 步：接槽 —— 取槽前先按用途选出口 → Phase 3（F2）收口。**

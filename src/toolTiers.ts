@@ -84,6 +84,7 @@ const SESSION = [
   'bcdp_wait_for_human',
   'bcdp_auth_flush',
   'bcdp_login_import',
+  'bcdp_vault',
 ] as const
 const ESCAPE = [
   'bcdp_script',
