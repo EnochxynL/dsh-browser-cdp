@@ -10,6 +10,54 @@
 
 # Changelog
 
+## 1.20.0-rc.18 (2026-12-01)
+
+**`resolveUrl` 真机修一次：跳转发生在 load 之后，且 fragment 不在 Network 事件里。**
+
+rc.17 把 `resolveUrl` 交出去时是「拿 `Network.responseReceived` 的 Document URL 当最终地址」。
+真机一跑就露馅：Brave 的 18 条结果全部解析失败，最后错误是 `unusable: https://search.brave.com/go/v1`
+——壳地址**没有 fragment**。
+
+### 两个叠加的原因
+
+1. **fragment 不发给服务器**：`Network.responseReceived` 里的 Document URL 天生不含 `#…`，
+   而 brave 的载荷恰恰在 fragment 里。于是「请求地址」与「响应地址」看起来不同（少了 fragment），
+   差点被当成「已跳转」，被调用方当成不可用 URL 丢掉。
+2. **跳转在 load 之后**：页面 JS 解密完才 `location.replace`。load 一触达就取 URL，
+   抓到的是壳本身。
+
+### 修法
+
+- `FetchRenderedRequest` 新增 `waitForUrlChange?: boolean`：load 之后**轮询 `location.href`**
+  （150 ms 间隔，上限 min(预算, 15 s)）直到它与请求地址不同，再用它当 `finalUrl`。
+- `resolveUrl` 传 `true`；其它抓取路径不受影响（缺省不轮询）。
+
+### 真机证据（代理 30987 + 有头，热 profile）
+
+```
+ok true  ms 23233  allCount 5  visible 5  bytes 327854
+  https://www.deepseek.com/en/                          | DeepSeek | Into the Unknown
+  https://en.wikipedia.org/wiki/DeepSeek                | DeepSeek - Wikipedia
+  https://play.google.com/store/apps/details?id=com.deepseek.chat&hl=en_US
+  https://x.com/deepseek_ai                             | DeepSeek (@deepseek_ai) on X
+  https://apps.apple.com/us/app/deepseek-ai-assistant/id6737597349
+notes: 已展开 5/5 条真链（跳转壳逐条跟随，20244ms） || 其余 13 条未展开（resolveLinks=5 上限）
+```
+
+抽取出 **18 张卡**、解析 **5/5** 成功，全是真链。单条约 4 s（比裸导航的 0.5–1.8 s 慢，
+因为每次还要加载落地页），所以 union-search 侧默认只展开 5 条、预算 20 s。
+
+### 另一个冷 profile 差异（如实记）
+
+`quickSearch` 拉起的**冷 profile** Chrome 拿到的是 **188,403 B 的空壳**（标题就是
+`search.brave.com`、零结果、零验证码标记，`load` 与 `idle` 两次抓取字节数完全相同）——
+不是选择器问题，也不是 time out。热 profile（人工用过的那个）一次就出 18 张卡。
+所以 brave 和 yandex/mojeek/ecosia 一样需要「人工先过一次」，只是它的表现是**静默空壳**，
+比验证码更难辨认——union-search 侧已加专门提示。
+
+测试：`browser-fetch-resolve.test.ts` 6 条（假客户端的 `location.href` 轮询已按新语义桩掉）→
+全量 **1621 passed / 14 skipped**。
+
 ## 1.20.0-rc.17 (2026-12-01)
 
 **新增服务方法 `resolveUrl`：跟着跳转壳走一趟，只回答最终地址（让 Brave 有机会转正）。**
