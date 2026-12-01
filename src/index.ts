@@ -94,6 +94,8 @@ import {
   type TabbitTab,
 } from './cdp/tabbit-cli-link.ts'
 import { TABBIT_CLI_SUPPORTED, backendKindOf } from './toolKinds.ts'
+import { listDomains } from './cookie-vault.ts'
+import { peekProxyProbeCache } from './proxy-group.ts'
 import { runProxyOp } from './proxy-tool.ts'
 import { runVaultOp } from './vault-tool.ts'
 import { setObscuraExecutor } from './runtime/obscura-runtime.ts'
@@ -819,6 +821,45 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
  * 用户环境变量覆盖设置是**有意**的逃生门（与 chromePath / chromeArgs 同一条规则），
  * 但覆盖发生时必须喊出来，否则设置面板上那个值看起来像被吃掉了。
  */
+/**
+ * cookie-proxy（rc.22 / task_4.5）：代理组与 cookie 库的两三行体检。
+ *
+ * 纯函数：doctor 与单测共用同一段文案，避免「doctor 说的」和「测试验的」分叉。
+ * 只报事实（配置值 / 缓存判定 / 库体量与路径），**从不**带 cookie 值。
+ */
+export function proxyGroupDoctorLines(
+  cfg: { proxyGroup?: readonly string[]; proxyMode?: 'auto' | 'proxy' | 'direct'; proxyProbeTimeoutMs?: number },
+  cached: readonly { raw: string; verdict: string; overseas: { verdict: string } }[] | null,
+  vault?: { domains: number; cookies: number; path: string } | { error: string },
+): string[] {
+  const lines: string[] = []
+  if (vault !== undefined) {
+    lines.push('error' in vault
+      ? `cookie vault: unreadable (${vault.error})`
+      : `cookie vault: ${vault.domains} domain(s) / ${vault.cookies} cookie(s) at ${vault.path}`)
+  }
+  const group = (cfg.proxyGroup ?? []).map((raw) => String(raw ?? '').trim()).filter((raw) => raw !== '')
+  const mode = cfg.proxyMode ?? 'auto'
+  const timeout = cfg.proxyProbeTimeoutMs ?? 3000
+  const cachedText = cached === null
+    ? 'not probed (bcdp_proxy op=probe)'
+    : cached.length === 0
+      ? 'no candidates'
+      : cached.map((row) => `${row.raw}=${row.verdict}`).join(', ')
+  lines.push(`proxy group: ${group.length === 0 ? '(empty → direct)' : group.join(', ')} | mode=${mode} timeout=${timeout}ms | ${cachedText}`)
+  const overseas = cached === null ? null : cached.find((row) => row.overseas.verdict === 'ok')
+  lines.push(
+    'proxy active(overseas): ' + (overseas
+      ? overseas.raw
+      : mode === 'direct'
+        ? 'direct (proxyMode=direct)'
+        : group.length === 0
+          ? 'direct (no group)'
+          : 'none usable — offshore engines will fail or degrade'),
+  )
+  return lines
+}
+
 export function describeBrowserProxy(cfg: { browserProxy?: string }, env: NodeJS.ProcessEnv = process.env): string {
   const configured = typeof cfg.browserProxy === 'string' ? cfg.browserProxy.trim() : ''
   const rawEnv = typeof env.EGO_LINUX_PROXY === 'string' ? env.EGO_LINUX_PROXY.trim() : ''
@@ -6223,6 +6264,20 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
           lines.push(`judge laya: ${judge.layaUrl} key=${judge.layaKey === '' ? 'MISSING (hop will be SKIPPED)' : 'set'}`)
           lines.push(`judge budgets: chunk=${judge.chunkSize} steps=${judge.stepBudget} wall=${judge.wallMs}ms imageBytes=${judge.maxImageBytes === 0 ? 'unbounded' : judge.maxImageBytes}`)
           lines.push(`judge worker: ${existsSync(RENDER_WORKER_BIN) ? RENDER_WORKER_BIN : `MISSING at ${RENDER_WORKER_BIN}`}`)
+        }
+        // cookie-proxy（rc.22）：库体量 + 代理组。库坏掉也不能让 doctor 崩。
+        {
+          let vault: { domains: number; cookies: number; path: string } | { error: string } | undefined
+          try {
+            const stateDir = resolveEgoStateDir(process.env)
+            const rows = await listDomains(stateDir)
+            vault = { domains: rows.length, cookies: rows.reduce((sum, row) => sum + row.count, 0), path: join(stateDir, 'cookie-vault.json') }
+          } catch (error) {
+            vault = { error: error instanceof Error ? error.message : String(error) }
+          }
+          const group = cfg.proxyGroup ?? []
+          const cached = group.length === 0 ? null : peekProxyProbeCache(group, cfg.proxyProbeTimeoutMs ?? 3000)
+          lines.push(...proxyGroupDoctorLines(cfg, cached, vault))
         }
         return { ok: true, report: lines.join('\n') }
       },

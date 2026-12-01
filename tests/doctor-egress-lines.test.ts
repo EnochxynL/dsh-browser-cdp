@@ -118,3 +118,51 @@ describe("egressDoctorLines", () => {
     expect(lines[1]).not.toContain('stopped');
   });
 });
+describe("proxyGroupDoctorLines (cookie-proxy rc.22)", () => {
+  it("an unconfigured project says empty group + direct, and never invents a probe", async () => {
+    const { proxyGroupDoctorLines } = await import("../src/index.ts");
+    const lines = proxyGroupDoctorLines({}, null);
+    expect(lines.join("\n")).toContain("(empty → direct)");
+    expect(lines.join("\n")).toContain("mode=auto");
+    expect(lines.join("\n")).toContain("not probed");
+    expect(lines.join("\n")).toContain("direct (no group)");
+  });
+
+  it("reports the configured group, the cached verdicts and the active overseas pick", async () => {
+    const { proxyGroupDoctorLines } = await import("../src/index.ts");
+    const lines = proxyGroupDoctorLines(
+      { proxyGroup: ["127.0.0.1:7890", "127.0.0.1:30987"], proxyMode: "auto", proxyProbeTimeoutMs: 2500 },
+      [
+        { raw: "http://127.0.0.1:7890", verdict: "proxy-unreachable", overseas: { verdict: "proxy-unreachable" } },
+        { raw: "http://127.0.0.1:30987", verdict: "ok", overseas: { verdict: "ok" } },
+      ],
+      { domains: 2, cookies: 9, path: "C:/state/cookie-vault.json" },
+    );
+    const text = lines.join("\n");
+    expect(text).toContain("127.0.0.1:7890, 127.0.0.1:30987");
+    expect(text).toContain("timeout=2500ms");
+    expect(text).toContain("http://127.0.0.1:7890=proxy-unreachable");
+    expect(text).toContain("proxy active(overseas): http://127.0.0.1:30987");
+    expect(text).toContain("cookie vault: 2 domain(s) / 9 cookie(s)");
+  });
+
+  it("proxyMode=direct explains itself instead of claiming no proxy is available", async () => {
+    const { proxyGroupDoctorLines } = await import("../src/index.ts");
+    const lines = proxyGroupDoctorLines({ proxyGroup: ["127.0.0.1:30987"], proxyMode: "direct" }, null);
+    expect(lines.join("\n")).toContain("direct (proxyMode=direct)");
+  });
+
+  it("a dead group warns that offshore engines will fail", async () => {
+    const { proxyGroupDoctorLines } = await import("../src/index.ts");
+    const lines = proxyGroupDoctorLines({ proxyGroup: ["127.0.0.1:7890"] }, [
+      { raw: "http://127.0.0.1:7890", verdict: "proxy-unreachable", overseas: { verdict: "proxy-unreachable" } },
+    ]);
+    expect(lines.join("\n")).toContain("none usable");
+  });
+
+  it("a broken vault is reported, not thrown", async () => {
+    const { proxyGroupDoctorLines } = await import("../src/index.ts");
+    const lines = proxyGroupDoctorLines({}, null, { error: "EACCES" });
+    expect(lines.join("\n")).toContain("cookie vault: unreadable (EACCES)");
+  });
+});

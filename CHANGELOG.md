@@ -1,3 +1,13 @@
+## 1.21.0-rc.22 (2026-12-01)
+
+**工具面第 3 步：`bcdp_doctor` 加 cookie 库与代理组体检 → Phase 4 收口。**
+
+- `bcdp_doctor` 新增两类事实行：`cookie vault: N domain(s) / M cookie(s) at <path>`（库坏掉时输出 `unreadable (...)`，不让 doctor 崩）
+  与 `proxy group: <候选> | mode=<auto|proxy|direct> timeout=<ms> | <缓存判定>` + `proxy active(overseas): <选中 | direct(...) | none usable>`。
+- 文案出自**导出纯函数** `proxyGroupDoctorLines()`：doctor 与单测读同一段文字，不会出现「doctor 说的」和「测试验的」两套。
+- 明确区分三种「没有代理」：`direct (no group)` / `direct (proxyMode=direct)` / `none usable — offshore engines will fail`。
+- 5 条单测（doctor-egress-lines 里就地加），合计 19 条。
+
 ## 1.21.0-rc.21 (2026-12-01)
 
 **UI 第 2 步：设置卡「Cookie 与代理」区块。**
