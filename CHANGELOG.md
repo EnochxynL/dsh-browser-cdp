@@ -1,3 +1,12 @@
+## 1.21.0-rc.12 (2026-12-01)
+
+**Cookie 桥第 5 步：边界套件 → Phase 2（F1）收口。**
+
+- 新增 `tests/cookie-bridge-boundaries.test.ts`，两条「会误传会话」的路各钉一遍：
+  跨域围栏（只抓 `a.com`，目标即使允许 `b.com` 也只注入 `a.com`）、过期跳过（抓 2 注入 1 且 `skippedExpired: 1`）。
+- 另加一条：只写被请求的域桶，库里的 `listDomains` 不含多余的域。
+- Phase 2 合计 19 条桥用例（capture 6 + inject 7 + any 3 + boundaries 3），全部走假 CDP 客户端。
+
 ## 1.21.0-rc.11 (2026-12-01)
 
 **Cookie 桥第 4 步：`bridgeCookies` 一步到位。**
