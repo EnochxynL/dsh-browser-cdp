@@ -149,14 +149,43 @@ export type BrowserFetchErrorCode =
   | 'timeout'
   /** 人机验证墙：接管重试之后仍然撞上（或接管被显式关掉）。文案里带 URL 与下一步指引。 */
   | 'bot-wall'
+  /** resolveUrl 专用：页面加载完但地址没变（不是跳转壳，或者跳转没发生）。 */
+  | 'no-redirect'
 
 export interface FetchRenderedErr {
   ok: false
   error: { code: BrowserFetchErrorCode; message: string }
 }
 
+/**
+ * 「跟着跳转壳走一趟，只回答最终地址」（1.20.0-rc.17）。
+ *
+ * 为什么要单开一个方法，而不是让调用方自己拿 finalUrl：抓一页的契约是「给我 HTML」，
+ * 而这类调用方**只要地址**——它连正文都不该落进内存，更不该被当成结果喂给模型。
+ * 典型场景：Brave 的搜索结果 href 是 `/go/v1#<密文>`，真链由页面 JS 解密后 location.replace，
+ * 服务端拿不到（fragment 不发给服务器），只能让浏览器走一趟。
+ */
+export interface ResolveUrlRequest {
+  url: string
+  /** 单次预算，默认 10s，夹在 1s–30s。 */
+  timeoutMs?: number
+  /** 与 fetchRenderedHtml 同义：没有可连端点时拉起临时 Chrome。 */
+  quickSearch?: boolean
+  /** 与 fetchRenderedHtml 同义：实例池出口（代理/槽/有头）。 */
+  quickSearchOptions?: FetchRenderedRequest['quickSearchOptions']
+}
+
+export type ResolveUrlResult =
+  | { ok: true; url: string }
+  | { ok: false; error: { code: BrowserFetchErrorCode; message: string } }
+
 export interface BrowserFetchService {
   fetchRenderedHtml(req: FetchRenderedRequest, signal?: AbortSignal): Promise<FetchRenderedOk | FetchRenderedErr>
+  /**
+   * 可选方法（≥1.20.0-rc.17）。消费方必须用 `typeof svc.resolveUrl === 'function'`
+   * 探测——老版本 transport 没有它，而「没有它」是常态而不是错误。
+   */
+  resolveUrl(req: ResolveUrlRequest, signal?: AbortSignal): Promise<ResolveUrlResult>
 }
 
 export const BROWSER_FETCH_SERVICE_NAME = 'browser-fetch'
@@ -377,7 +406,7 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
     }
   }
 
-  return {
+  const service: BrowserFetchService = {
     async fetchRenderedHtml(req, signal) {
       const t0 = Date.now()
       let urlObj: URL
@@ -518,7 +547,45 @@ export function createBrowserFetchService(deps: BrowserFetchDeps = {}): BrowserF
         return result
       }
     },
+
+    /**
+     * 跟着跳转壳走一趟，返回最终地址（1.20.0-rc.17）。
+     *
+     * 实现刻意**复用 fetchRenderedHtml**，而不是另写一条 CDP 路径：端点解析、实例池出口、
+     * 人机验证接管、trace ——这些行为全都长在 fetchRenderedHtml 里，复制一份就等于把
+     * 两个版本慢慢拉开。代价是会把落地页的 HTML 也取回来；这里用 4 KB 上限压掉，
+     * 反正调用方只要地址。
+     *
+     * 三种「解析不出来」都要**明确失败**，不能返回请求地址糊弄调用方：
+     *   · finalUrl 与请求相同 → `no-redirect`（它不是壳，或者 JS 跳转没发生）；
+     *   · 落在 chrome-error / 空地址 → `no-redirect`；
+     *   · 落地页撞人机验证 → `bot-wall`（此时 finalUrl 也没法确认是结果页）。
+     */
+    async resolveUrl(req, signal) {
+      const url = String(req?.url ?? '').trim()
+      if (url === '') return err('bad-request', 'url is required')
+      const timeoutMs = Math.min(Math.max(Number(req?.timeoutMs) || 10_000, 1000), 30_000)
+      const res = await service.fetchRenderedHtml({
+        url,
+        // 只需要地址：等 load 是因为 location 在 load 之前一定已经变过，稳。
+        waitUntil: 'load',
+        maxBytes: 4096,
+        timeoutMs,
+        quickSearch: req.quickSearch === true,
+        ...(req.quickSearchOptions ? { quickSearchOptions: req.quickSearchOptions } : {}),
+      }, signal)
+      if (res.ok !== true) return err(res.error.code, res.error.message)
+      const final = String(res.finalUrl ?? '').trim()
+      if (final === '' || final === url || final.startsWith('chrome-error:')) {
+        return err('no-redirect', `${url} did not resolve to a new address (final: ${final || '(empty)'})`)
+      }
+      if (res.humanCheck?.detected === true) {
+        return err('bot-wall', botWallMessage(final, res.humanCheck.kind ?? 'captcha', req.quickSearchOptions?.allowHeadedTakeover !== false, false))
+      }
+      return { ok: true, url: final }
+    },
   }
+  return service
 }
 
 /** 1.17.0: opt-in ring trace; never called when req.trace is falsy. */
