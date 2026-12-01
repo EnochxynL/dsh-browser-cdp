@@ -10,6 +10,42 @@
 
 # Changelog
 
+## 1.20.0-rc.13 (2026-12-01)
+
+**按级别换模式：`ensure` 的 `headless:false` 不再被静默降级（1.20.0 Phase 3.5 追加）。**
+
+### 问题（真机暴露，不是理论）
+
+外网浏览器档无头必撞人机验证（yandex → SmartCaptcha）。请求方显式传
+`quickSearchOptions.headless = false` 想"直接给个可见窗口"时，旧实现只比对
+`proxy`，**headless 以磁盘/内存记录为准**（rc.9 的决策），于是复用那个无头实例 →
+上层以为已经转有头，实际又撞一次验证码，日志里一切"成功"。
+
+### 修法（保守，只补一个方向）
+
+- `needsHeaded = (请求 headless === false) && (记录 headless === true)` → 走
+  `respawnSlot`（同 profile、同出口、只换模式）；内存槽与"只剩磁盘记录"两条路径都走。
+- **反方向不自动做**：默认请求（headless 缺省）**不推翻**运行中的接管态——否则下一轮
+  搜索会把人工正在过验证码的窗口杀掉。回落仍然只能走 `revertQuickSearchChromeToHeadless`
+  （连续成功 N 次 / idle 超时）。rc.9 的决策保持不变。
+- 换模式失败不静默：抛 `mode-switch-failed: <reason>`，由上层看到真实原因。
+
+### 测试
+
+`tests/search-chrome-mode-switch.test.ts` 4 条（全部断 argv，真 pid 驱动 isAlive/waitForPidGone）：
+
+1. 无头在跑 + 显式有头 → 第二次 spawn 的 argv **无** `--headless`、`--user-data-dir` 逐字符相同、
+   `--proxy-server` 仍在；
+2. 已是目标模式 → 幂等复用，spawn 不再发生；
+3. 有头在跑 + 默认请求 → **仍复用**接管态（rc.9 不被推翻）；
+4. 只剩磁盘记录时同样换模式，且 profile 里的 `Cookies` 一字不差。
+
+### 门禁
+
+- `npx vitest run` **1588 passed / 14 skipped**（基线 1584 + 4）
+- `npx tsc -p tsconfig.json --noEmit`：仅基线既有的 `tests/quicksearch-e2e.test.ts(9,31) TS7016`
+- 产物：`dsh-browser-cdp-1.20.0-rc.13.tgz`
+
 ## 1.20.0-rc.12 (2026-11-30)
 
 **quick-search 实例池有了宿主面（`browser-quick-search` 服务）：doctor 问状态、面板按钮切有头/收摊。Phase 1B 收口。**

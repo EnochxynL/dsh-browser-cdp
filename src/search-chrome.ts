@@ -282,8 +282,22 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     const existing = slots.get(key)
     if (existing) {
       if (await slotUsable(existing.record, proxy)) {
-        armIdleTimer(existing, options.keepAliveMs)
-        return { ...existing.record, reused: true }
+        // rc.9 的既有决策：**记录里的 headless 是事实**，默认请求（headless 缺省 = true）
+        // 不推翻运行中的接管态——否则下一轮搜索会把人工正在过验证码的窗口杀掉。
+        // rc.13 只补一个方向：**显式要非无头**时，必须真的换成有头，不能静默降级成无头
+        // （症状：上层以为转了有头，实际还撞验证码，日志里一切"成功"）。
+        const needsHeaded = headless === false && existing.headless === true
+        if (!needsHeaded) {
+          armIdleTimer(existing, options.keepAliveMs)
+          return { ...existing.record, reused: true }
+        }
+        const switched = await respawnSlot(stateDir, key, existing.record, headless, {
+          ...(options.keepAliveMs !== undefined ? { keepAliveMs: options.keepAliveMs } : {}),
+          ...(options.chromePath !== undefined ? { chromePath: options.chromePath } : {}),
+        })
+        if (!switched.ok) throw new Error('mode-switch-failed: ' + switched.reason)
+        const after = slots.get(key)?.record ?? existing.record
+        return { ...after, reused: false }
       }
       // 出口变了 / 实例死了：先把这个槽收干净，再往下走
       await shutdownSlot(stateDir, key)
@@ -294,10 +308,20 @@ export async function ensureQuickSearchChrome(options: QuickSearchOptions = {}):
     if (rec && (await slotUsable(rec, proxy))) {
       // headless 以**记录里的事实**为准，不是本次请求的参数：复用的是那个进程，
       // 它到底是不是无头，只有它的启动记录说得清（接管态尤其如此）。
-      const slot: Slot = { key, record: rec, child: null, idleTimer: null, headless: rec.headless, proxy }
-      slots.set(key, slot)
-      armIdleTimer(slot, options.keepAliveMs)
-      return { ...rec, reused: true }
+      if (!(headless === false && rec.headless === true)) {
+        const slot: Slot = { key, record: rec, child: null, idleTimer: null, headless: rec.headless, proxy }
+        slots.set(key, slot)
+        armIdleTimer(slot, options.keepAliveMs)
+        return { ...rec, reused: true }
+      }
+      // 只剩磁盘记录时同理：**显式**要非无头才换模式，否则沿用记录（rc.9）。
+      const switched = await respawnSlot(stateDir, key, rec, headless, {
+        ...(options.keepAliveMs !== undefined ? { keepAliveMs: options.keepAliveMs } : {}),
+        ...(options.chromePath !== undefined ? { chromePath: options.chromePath } : {}),
+      })
+      if (!switched.ok) throw new Error('mode-switch-failed: ' + switched.reason)
+      const after = slots.get(key)?.record ?? rec
+      return { ...after, reused: false }
     }
   }
 
