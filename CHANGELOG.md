@@ -10,6 +10,37 @@
 
 # Changelog
 
+## 1.20.0-rc.17 (2026-12-01)
+
+**新增服务方法 `resolveUrl`：跟着跳转壳走一趟，只回答最终地址（让 Brave 有机会转正）。**
+
+### 为什么需要它
+
+Brave 搜索结果卡的 `href` 是 `/go/v1#<密文>`（AES 载荷，首字节是版本号 + nonce + iat）。
+fragment **不发给服务器**，所以 HTTP 层永远拿不到目标；客户端实测：`curl /go/v1` → 200/33 KB 的搜索页，
+没有任何跳转信息；HTML 里 20 张卡只有 5 张带绝对 `href`（都是 cluster/侧链，不是主结果）；
+`cite` 的展示面包屑也不是真链（第 1 张卡 cite 写 `deepseek.com › en`，真链是 `www.deepseek.com/harness/`）。
+唯一的路是**让浏览器自己走一趟**：页面 JS 解密后 location.replace。
+
+实测（代理 30987 + 有头，热 profile）：4/4 解析成功，单条 **458 / 1804 / 1682 / 1644 ms**，
+而且比 cite 信息量大得多（cite 只有 `play.google.com › store › apps › details`，解析出的是
+`play.google.com/store/apps/details?id=com.deepseek.chat&hl=en_US`）。
+
+### 契约
+
+- `resolveUrl({ url, timeoutMs?, quickSearch?, quickSearchOptions? })` → `{ok:true,url}` | `{ok:false,error:{code,message}}`。
+- **可选方法**：消费方必须用 `typeof svc.resolveUrl === 'function'` 探测（老 transport 没有它是常态）。
+- 实现**复用 `fetchRenderedHtml`**（4 KB 上限、`waitUntil:'load'`），不另写 CDP 路径：端点解析、
+  实例池出口、人机验证接管、trace 全长在那条路上，复制一份等于让两个版本慢慢拉开。
+- 三种「解析不出来」都明确失败，绝不用请求地址糊弄调用方：地址没变 / 空 / `chrome-error:` → `no-redirect`；
+  落地页撞人机验证 → `bot-wall`（文案带最终地址）。新增错误码 `no-redirect`。
+- `quickSearch` 缺省 **false**：一个只要地址的调用不该在用户桌面上弹窗拉起浏览器。
+
+### 测试
+
+`tests/browser-fetch-resolve.test.ts` 6 条（假 CDP 客户端：正解 / 没跳转 / 空 url / 撞墙 / 端点死 / 不擅自拉浏览器）→
+全量 **1615 → 1621 passed / 14 skipped**。
+
 ## 1.20.0-rc.16 (2026-12-01)
 
 **`bcdp_doctor` 报 egress：代理生效值 + 来源，和实例池逐槽状态（task_4.3，Phase 4 收口）。**
