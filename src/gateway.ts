@@ -76,6 +76,9 @@ const ALLOWED_KEYS = new Set<string>([
   'chromePath', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
   'cdpMaxWidth', 'cdpBackstopIntervalMs', 'ffmpegFps', 'ffmpegMaxWidth', 'ffmpegBitrateKbps',
   'ffmpegEncoder', 'ffmpegPath', 'githubMirror', 'runtimeArgs', 'chromeArgs',
+  // egress Phase 4: the managed-browser proxy is a settings field, so the panel's
+  // `set` endpoint must accept it (unknown keys are dropped silently otherwise).
+  'browserProxy',
   // ── R1/R7: connection sequence + activation ─────────────────────────────
   // `links` is canonical; `cdpTargets` stays writable for one version so an
   // older cached panel cannot be locked out of saving the sequence.
@@ -92,6 +95,18 @@ const ALLOWED_KEYS = new Set<string>([
   'judgePrefer', 'jevChunkSize', 'jevMaxImageBytes', 'jevHistoryLimit',
   'jevArchiveImage', 'jevEvaluate', 'jevStepBudget', 'jevWallMs',
 ])
+
+/**
+ * Is this settings key writable through the panel's `set` endpoint?
+ *
+ * Exported so a test can pin the list: a key the panel renders but this list
+ * omits fails SILENTLY (the write is dropped, the UI reverts on the next
+ * poll), which is far harder to notice than an outright error. `browserProxy`
+ * joined the list with egress task_4.1 for exactly that reason.
+ */
+export function isWritableConfigKey(key: string): boolean {
+  return ALLOWED_KEYS.has(key)
+}
 
 interface EnvelopeOk<T> { ok: true; value: T }
 interface EnvelopeError { ok: false; error: { code: string; message: string } }
@@ -377,7 +392,7 @@ function extractPatch(body: unknown): Record<string, unknown> {
   if (!isObject(raw)) return {}
   const normalized: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!ALLOWED_KEYS.has(key)) continue
+    if (!isWritableConfigKey(key)) continue
     if (value === null || value === undefined) continue
     if (typeof value === 'string') {
       normalized[key] = value

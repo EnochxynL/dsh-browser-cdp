@@ -30,7 +30,7 @@ describe("dual capture config", () => {
       cdpFps: 20, cdpQuality: 55, cdpMaxWidth: 960, cdpBackstopIntervalMs: 3000, tabTracking: "active", multiSessionWatch: true,
       viewportWidth: 0, viewportHeight: 0, deviceScaleFactor: 0,
       ffmpegFps: 20, ffmpegMaxWidth: 1280, ffmpegBitrateKbps: 4000, ffmpegEncoder: "auto", ffmpegPath: "", githubMirror: "",
-      runtimeArgs: "", chromeArgs: "", isolateSpaces: false, idleTimeoutMin: 0, defaultSpace: ":auto",
+      runtimeArgs: "", chromeArgs: "", browserProxy: "", isolateSpaces: false, idleTimeoutMin: 0, defaultSpace: ":auto",
       links: [], activeTargetId: "", cdpMode: "auto", cdpProbeTimeoutMs: 3000,
       cursorHud: true, cursorName: "DeepSeek", allowLocalFallback: false, localHeadless: defaultLocalHeadless(), localLaunchPolicy: "on-demand", localUserDataDir: "", lightpandaArgs: "", obscuraArgs: "", legacyEgoToolNames: false, remoteEnabled: true,
       // 探测冷启动闸门默认关：挂载探测绝不拉起浏览器。
@@ -56,7 +56,7 @@ describe("dual capture config", () => {
       cdpFps: 30, cdpQuality: 70, cdpMaxWidth: 1200, cdpBackstopIntervalMs: 5000, tabTracking: "active", multiSessionWatch: true,
       viewportWidth: 0, viewportHeight: 0, deviceScaleFactor: 0,
       ffmpegFps: 20, ffmpegMaxWidth: 1280, ffmpegBitrateKbps: 4000, ffmpegEncoder: "auto", ffmpegPath: "", githubMirror: "",
-      runtimeArgs: "", chromeArgs: "", isolateSpaces: false, idleTimeoutMin: 0, defaultSpace: ":auto",
+      runtimeArgs: "", chromeArgs: "", browserProxy: "", isolateSpaces: false, idleTimeoutMin: 0, defaultSpace: ":auto",
       links: [], activeTargetId: "", cdpMode: "auto", cdpProbeTimeoutMs: 3000,
       cursorHud: true, cursorName: "DeepSeek", allowLocalFallback: false, localHeadless: defaultLocalHeadless(), localLaunchPolicy: "on-demand", localUserDataDir: "", lightpandaArgs: "", obscuraArgs: "", legacyEgoToolNames: false, remoteEnabled: true,
       allowProbeColdStart: false,
@@ -135,6 +135,36 @@ describe("user-defined extra CLI args", () => {
     // value is not silently mutated by a later blocklist change.
     expect(c.runtimeArgs).toBe("--status --sdk-path /x");
     expect(c.chromeArgs).toBe("--headless --proxy-server=bad");
+  });
+});
+
+// ── egress Phase 4 / task_4.1: managed-browser proxy (bridged to EGO_LINUX_PROXY) ──
+
+describe("browserProxy", () => {
+  it("defaults to empty (= direct) and is part of the canonical default object", () => {
+    // The exhaustive toEqual literals above already pin this; repeat it here so
+    // the field has a named owner when one of them is edited next.
+    expect(resolveConfig({}).browserProxy).toBe("");
+  });
+
+  it("keeps host:port verbatim and trims outer whitespace", () => {
+    expect(resolveConfig({ browserProxy: "127.0.0.1:30987" }).browserProxy).toBe("127.0.0.1:30987");
+    expect(resolveConfig({ browserProxy: "  http://127.0.0.1:30987  " }).browserProxy).toBe("http://127.0.0.1:30987");
+  });
+
+  it("folds non-string / whitespace-only values to empty instead of leaking a bad flag", () => {
+    // A number or null must never reach `--proxy-server=${value}` — Chrome would
+    // treat it as a proxy spec and fail every request with a confusing error.
+    expect(resolveConfig({ browserProxy: 123 } as any).browserProxy).toBe("");
+    expect(resolveConfig({ browserProxy: null } as any).browserProxy).toBe("");
+    expect(resolveConfig({ browserProxy: "   " }).browserProxy).toBe("");
+  });
+
+  it("is still a set of its own: chromeArgs cannot smuggle --proxy-server past it", () => {
+    // task_1.7 kept --proxy-server in CHROME_BLOCKED on purpose; the field is a
+    // SEPARATE, managed channel. This asserts the blocklist is still intact.
+    expect(CHROME_BLOCKED.has("--proxy-server")).toBe(true);
+    expect(resolveConfig({ chromeArgs: "--proxy-server=http://evil:1" }).chromeArgs).toBe("--proxy-server=http://evil:1");
   });
 });
 

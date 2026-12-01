@@ -117,6 +117,11 @@ export const Config = z.object({
   // control flags are stripped (see EGO_CLI_BLOCKED / CHROME_BLOCKED below).
   runtimeArgs: z.string().description('Extra args appended to the vendored runtime argv. Takes effect on the next bcdp_* call.').volatile(),
   chromeArgs: z.string().description('Extra args appended to the Chrome launch argv. Takes effect on the next browser cold start (the browser is a singleton).').volatile(),
+  // 浏览器代理（egress Phase 4 / task_4.1）：桥接为 EGO_LINUX_PROXY，由 vendored
+  // runtime 的 launch() 展开成 `--proxy-server` + loopback/私网 bypass 串。
+  // 空 = 直连。只影响**托管浏览器进程**，不影响 CLI 自身的 fetch / CDP 流量
+  // （那是另一条链，见 union-search 的 `httpsProxy`）。
+  browserProxy: z.string().description('HTTP proxy for the managed browser as host:port or http://host:port. Bridged to EGO_LINUX_PROXY (also installs a loopback/private-range bypass list). Empty = direct. Takes effect on the next browser cold start.').volatile(),
   // ── R1/R7: connection sequence + activation ─────────────────────────────
   // `links` is the ordered sequence (priority order); `activeTargetId` singles
   // out one of them. Probe fields ride along so the panel can paint a
@@ -543,6 +548,9 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
         ? ((config as Record<string, unknown>).egoCliArgs as string)
         : '',
     chromeArgs: typeof config.chromeArgs === 'string' ? config.chromeArgs : '',
+    // Trim here, not at the spawn site: a stray space breaks `--proxy-server=…`
+    // silently (Chrome treats the whole string as a proxy spec and fails).
+    browserProxy: typeof config.browserProxy === 'string' ? config.browserProxy.trim() : '',
     isolateSpaces: typeof config.isolateSpaces === 'boolean' ? config.isolateSpaces : config.isolateSpaces === 'true' || config.isolateSpaces === '1' || config.isolateSpaces === 1,
     // A + C: `:auto` is kept verbatim here (the tracker is the one that knows
     // the sessionId). v1.6.0 — an empty/absent value folds to `:auto`, i.e.

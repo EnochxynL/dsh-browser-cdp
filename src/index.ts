@@ -1278,6 +1278,7 @@ interface EgoRuntimeConfig {
   readonly runtimeArgs: string
   readonly idleTimeoutMin: number
   readonly chromeArgs: string
+  readonly browserProxy: string
   readonly isolateSpaces: boolean
   // ── 工具分级注入（src/toolTiers.ts）───────────────────────────────
   readonly toolInjection: ResolvedConfig['toolInjection']
@@ -2771,6 +2772,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     // edits take effect on the next spawn / next browser cold start.
     get runtimeArgs() { return resolveConfig(bridge.source() as RawConfig).runtimeArgs },
     get chromeArgs() { return resolveConfig(bridge.source() as RawConfig).chromeArgs },
+    get browserProxy() { return resolveConfig(bridge.source() as RawConfig).browserProxy },
     get isolateSpaces() { return resolveConfig(bridge.source() as RawConfig).isolateSpaces },
     get idleTimeoutMin() { return resolveConfig(bridge.source() as RawConfig).idleTimeoutMin },
     get toolInjection() { return resolveConfig(bridge.source() as RawConfig).toolInjection },
