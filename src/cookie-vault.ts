@@ -88,6 +88,46 @@ export async function writeVault(vault: CookieVault, stateDir?: string): Promise
   renameSync(tmp, file)
 }
 
+/**
+ * Merge cookies into the vault. Same `name + domain + path` replaces in place,
+ * everything else appends; a cookie that fails validation is counted, not thrown.
+ */
+export async function upsertCookies(
+  cookies: readonly VaultCookie[],
+  stateDir?: string,
+): Promise<{ added: number; replaced: number; skipped: number }> {
+  const vault = await readVault(stateDir)
+  const now = Math.floor(Date.now() / 1000)
+  let added = 0
+  let replaced = 0
+  let skipped = 0
+
+  for (const raw of cookies) {
+    const cookie = normalizeCookie(raw)
+    if (!cookie) {
+      skipped += 1
+      continue
+    }
+    const key = domainKey(cookie.domain)
+    const bucket: VaultDomain = vault.domains[key] ?? { domain: cookie.domain, cookies: [], updatedAt: now }
+    const at = bucket.cookies.findIndex(
+      (held) => held.name === cookie.name && held.domain === cookie.domain && held.path === cookie.path,
+    )
+    if (at >= 0) {
+      bucket.cookies[at] = cookie
+      replaced += 1
+    } else {
+      bucket.cookies.push(cookie)
+      added += 1
+    }
+    bucket.updatedAt = now
+    vault.domains[key] = bucket
+  }
+
+  if (added + replaced > 0) await writeVault(vault, stateDir)
+  return { added, replaced, skipped }
+}
+
 // ── parsing / normalising (private) ─────────────────────────────────────────
 
 /** Domain bucket key: no leading dot, lower case — `.A.com` and `a.com` share one bucket. */

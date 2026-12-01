@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { emptyVault, readVault, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
+import { emptyVault, readVault, upsertCookies, vaultPaths, writeVault, VAULT_VERSION, type VaultCookie } from '../src/cookie-vault.ts'
 
 /**
  * F3 storage contract (plan browser-cookie-proxy rc.2): the vault is a file we
@@ -97,3 +97,44 @@ describe('writeVault is atomic and leaves a usable .bak', () => {
     expect(recovered.domains['example.com']!.cookies[0]!.value).toBe('survivor')
   })
 })
+
+describe('upsertCookies merges by name + domain + path', () => {
+  it('replaces the same key instead of appending a duplicate', async () => {
+    const dir = tempDir()
+    await upsertCookies([cookie({ value: 'one' })], dir)
+    const second = await upsertCookies([cookie({ value: 'two' })], dir)
+
+    expect(second).toEqual({ added: 0, replaced: 1, skipped: 0 })
+    const back = await readVault(dir)
+    const held = back.domains['example.com']!.cookies
+    expect(held).toHaveLength(1)
+    expect(held[0]!.value).toBe('two')
+  })
+
+  it('treats a different path as a second cookie', async () => {
+    const dir = tempDir()
+    await upsertCookies([cookie({ path: '/' })], dir)
+    const second = await upsertCookies([cookie({ path: '/api' })], dir)
+
+    expect(second).toEqual({ added: 1, replaced: 0, skipped: 0 })
+    expect((await readVault(dir)).domains['example.com']!.cookies).toHaveLength(2)
+  })
+
+  it('counts invalid cookies as skipped and writes nothing when all are invalid', async () => {
+    const dir = tempDir()
+    const result = await upsertCookies([{ name: '', value: 'x', domain: '.a.com', path: '/', capturedAt: 1 }], dir)
+
+    expect(result).toEqual({ added: 0, replaced: 0, skipped: 1 })
+    expect(existsSync(vaultPaths(dir).file)).toBe(false)
+  })
+
+  it('keeps one bucket per host across dotted and plain domains', async () => {
+    const dir = tempDir()
+    await upsertCookies([cookie({ name: 'a', domain: '.example.com' })], dir)
+    await upsertCookies([cookie({ name: 'b', domain: 'example.com' })], dir)
+
+    const keys = Object.keys((await readVault(dir)).domains)
+    expect(keys).toEqual(['example.com'])
+  })
+})
+
