@@ -1,3 +1,12 @@
+## 1.21.0-rc.20 (2026-12-01)
+
+**UI 第 1 步：面板词条（zh/en 双份）+ 代理组文本转换。**
+
+- 新增 `src/client/proxy-copy.ts`：14 条词条（zh/en），含**明文存放警示**、模式三态说明、探测提示（指向 `bcdp_proxy op=probe`）。
+- 词条住在 `*copy` 文件里，不抬高 `locale-guard` 的硬编码中文棘轮；index.ts 只引用不写字面量。
+- 同一文件放 `proxyGroupToText` / `proxyGroupFromText`：面板写的是**数组**（`scope.set('proxyGroup', string[])`），输入框只有字符串，这一对转换必须独占一处，否则「填的」和「存的」各长一套规则。校验仍留给 `parseProxy`（面板不复制一份判断逻辑）。
+- 6 条单测：双语 key 齐、无空串、明文警示确实说了明文、探测提示确实指了工具名、串↔数组往返、空值/空串。
+
 ## 1.21.0-rc.19 (2026-12-01)
 
 **工具面第 2 步：`bcdp_proxy`（probe / status）。**
