@@ -110,9 +110,10 @@ export async function getThroughProxy(proxy: string, target: string, timeoutMs =
     // baidu through 127.0.0.1:30987 did exactly that — the promise never settled,
     // so `probeProxyGroup` hung and slot resolution never returned. A probe MUST
     // settle, so the watchdog destroys the tunnel and reports a timeout.
-    let tunnel: { destroy: () => void } | null = null
+    // Held in an object so the closures below never re-narrow it to `null`.
+    const tunnelRef: { current: { destroy: () => void } | null } = { current: null }
     const hardTimer = setTimeout(() => {
-      try { tunnel?.destroy() } catch { /* ignore */ }
+      try { tunnelRef.current?.destroy() } catch { /* ignore */ }
       finish({ code: 0, ms: Date.now() - started, error: 'Operation timed out' })
     }, timeoutMs + 250)
     const settle = (attempt: ProbeAttempt) => {
@@ -125,6 +126,7 @@ export async function getThroughProxy(proxy: string, target: string, timeoutMs =
     let connected = false
     req.on('connect', (res, socket) => {
       connected = true
+      tunnelRef.current = socket
       if (res.statusCode !== 200) {
         settle({ code: 0, ms: Date.now() - started, error: `CONNECT tunnel failed, response ${res.statusCode}` })
         socket.destroy()
