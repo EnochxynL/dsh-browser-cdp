@@ -1,3 +1,12 @@
+## 1.21.0-rc.5 (2026-12-01)
+
+**Cookie 库第 5 步：清理与盘点。**
+
+- `purgeExpired()` 按 `expires` 清过期，清空的桶一并消失；返回 `{removed}`。
+- `removeDomain()` 接受带点/大小写任一形态，返回是否真删了。
+- `listDomains()` 只回 `{domain, count, oldest, newest}` —— 面板与工具面就渲染这个，**没有值**。
+- 3 条单测（合计 18 条）；其中一条直接断言 `listDomains` 的 JSON 不含 cookie 值。
+
 ## 1.21.0-rc.4 (2026-12-01)
 
 **Cookie 库第 4 步：按域取（含过期过滤）。**
