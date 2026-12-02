@@ -1,3 +1,16 @@
+## 1.22.10 (2026-12-03)
+
+**基于稳定基线 1.21.5 只重放两项代理功能，绕开 1.22.0+ 的入口门控/分级注入改造。**
+
+这一版不是 1.22.0–1.22.8 那条线的延续，而是从 `v1.21.5` 重新拉线（`feat/proxy-socks-drag-1.21.5`），只把两个经实测确认可用的代理特性重放上来，其余 1.22.x 的变更（entryGate 子代理 deny、tier 注入、volatile ref 解引用重构）一律不带。目的：拿回 1.21.5 的稳定行为，同时保留代理面两项增强。
+
+重放的两项（均 `-x` 溯源到原 feat 提交）：
+
+- **SOCKS5 代理支持**（`6eb3462`）：`proxyGroup` 条目除 `host:port` / `http://…` 外，现可写 `socks5://host:port`（及 socks4/https）；探测按协议分叉，CONNECT 与 SOCKS5 走各自的握手，`socks5://` 不再被当普通 HTTP 探而误判 000。新增 `proxy-scheme` / `proxy-socks-probe` 测试。
+- **代理组拖动排序**（`240bf94`）：设置面板代理组列表支持拖拽 / ↑↓ 换位，顺序即探测优先级；与 `dsh-union-search` 跨包对账（协议解析一致）。新增 `proxy-reorder` / `union-search-proxy-compat` 测试。
+
+适配说明：拖动提交在 1.22.x 上紧邻 `HEADLESS_COPY`（`./headless-locale`，本地无头三态面板，属 1.22.0+ 特性）的 import 行，三方合并把它裹进了冲突块；本分支正文并不引用 `HEADLESS_COPY`，故重放时删除该 import、仅保留 `reorderProxyRows`。typecheck / build / 代理用例（68）/ 全量（1800 passed）均绿。基线已含 `derefVolatileConfig`，1.21.5 读配置路径无 volatile 未解引用问题。
+
 ## 1.21.5 (2026-12-02)
 
 **纯加法：两段 `provide` 的结局落盘成 `<egoStateDir>/activation.json`，让「服务有没有 provide 出去」可离线核对。**
