@@ -30,7 +30,7 @@
  *   EGO_HELP_INDEX / HUMAN_CHECK_PROBE : 工具索引文案 / 人机验证探针
  * 加工具：— registerActionTools — reg(t({...}))，并同步 EGO_HELP_INDEX，跑 npm run build— */
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { existsSync, readdirSync, readFileSync, appendFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, appendFileSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -4407,27 +4407,68 @@ bridge.onChange(() => tiers.reapply())
   // ctx.get("browser-fetch") to borrow the logged-in agent browser for rendered
   // HTML. provide() is fiber-owned: the service unregisters when this plugin's
   // fiber unloads, so disable/uninstall never leaves a stale implementation.
-  try {
-    const browserFetch = createBrowserFetchService()
-    const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => () => void }).provide
-    if (typeof provide === 'function') {
-      provide(BROWSER_FETCH_SERVICE_NAME, browserFetch)
+  //
+  // 1.21.5（union-search 计划 Phase 4d）：两段 provide 的结局落盘。
+  // 消费方只能看到「服务在不在」，看不到「为什么不在」：ctx.provide 不是函数时原实现
+  // 连 warn 都没有，provide 抛错时只有一条 warn，而 ~/.dsh/logs 在打包宿主上是空的
+  // （findings F21/F24）。所以把结局写成一个文件，供离线脚本读——纯加法，
+  // 不改 provide 时机/形状/路由，也不改失败语义（失败照旧只 warn）。
+  const provideOutcome = { provideApi: 'missing', provided: [] as string[], failed: [] as string[] }
+  const recordProvide = (name: string, factory: () => unknown) => {
+    try {
+      const value = factory()
+      const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => () => void }).provide
+      provideOutcome.provideApi = typeof provide === 'function' ? 'function' : 'missing'
+      if (typeof provide === 'function') {
+        provide(name, value)
+        provideOutcome.provided.push(name)
+      }
+    } catch (error) {
+      provideOutcome.failed.push(name)
+      ctx.logger?.warn?.(`dsh-browser-cdp: ${name} service not provided (${String((error as Error)?.message ?? error)})`)
     }
-  } catch (error) {
-    ctx.logger?.warn?.(`dsh-browser-cdp: browser-fetch service not provided (${String((error as Error)?.message ?? error)})`)
   }
+  const writeActivationReport = () => {
+    try {
+      // 只描述**已安装实例**：从仓库/测试目录（src 或本地 lib）加载时不落盘，否则跑一次
+      // 单测就会把真机的 activation.json 刷成「provideApi=missing / provided=[]」的假证据。
+      // 已安装形态一定在 node_modules 下（npm 直装与 pnpm .pnpm store 两种布局都满足）。
+      if (!fileURLToPath(import.meta.url).split(/[\\/]/).includes('node_modules')) return
+      const dir = resolveEgoStateDir(process.env)
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, 'activation.json')
+      let version: string | null = null
+      try {
+        version = (JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')) as { version?: string }).version ?? null
+      } catch { /* version 只是佐证，读不到就留 null */ }
+      const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+      try {
+        writeFileSync(
+          tmp,
+          JSON.stringify(
+            { schema: 1, at: Date.now(), pid: process.pid, version, ...provideOutcome },
+            null,
+            2,
+          ) + '\n',
+          'utf8',
+        )
+        renameSync(tmp, file)
+      } catch (error) {
+        // tmp 残留会立刻污染 <egoStateDir>（probe 会把它当噪声），失败即清
+        try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+        throw error
+      }
+    } catch (error) {
+      // 落盘失败只 warn：浏览器能力优先于判定件（spec §8）
+      ctx.logger?.warn?.(`dsh-browser-cdp: activation report not written (${String((error as Error)?.message ?? error)})`)
+    }
+  }
+  recordProvide(BROWSER_FETCH_SERVICE_NAME, createBrowserFetchService)
   // quick-search 实例池的宿主面（1.20.0-rc.12 / task_1B.5）：doctor 问状态、面板按钮切有头/收摊。
   // 与 browser-fetch **分开提供**：抓一页是消费方权限，管进程是运维面，混一起会被顺手杀窗口。
   // 构造是零成本的（纯装配，不起进程、不读盘），真正的动作都在方法被调用时。
-  try {
-    const quickSearch = createQuickSearchService()
-    const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => () => void }).provide
-    if (typeof provide === 'function') {
-      provide(QUICK_SEARCH_SERVICE_NAME, quickSearch)
-    }
-  } catch (error) {
-    ctx.logger?.warn?.(`dsh-browser-cdp: quick-search service not provided (${String((error as Error)?.message ?? error)})`)
-  }
+  recordProvide(QUICK_SEARCH_SERVICE_NAME, createQuickSearchService)
+  writeActivationReport()
   ctx.logger?.info?.(
     `dsh-browser-cdp: mounted (egoBin=${cfg.egoBin}, defaultSpace=${cfg.activeSpace})`,
   )

@@ -1,3 +1,19 @@
+## 1.21.5 (2026-12-02)
+
+**纯加法：两段 `provide` 的结局落盘成 `<egoStateDir>/activation.json`，让「服务有没有 provide 出去」可离线核对。**
+（来源：`dsh-union-search` 计划 `.agents/plans/union-search-browser-free-tags` Phase 4d；不发布 npm，仅本地部署验活。）
+
+- 为什么：消费方（`dsh-union-search` 0.24.0-rc.4 的 browser-free 门控）只能观察「`browser-fetch` 在不在」，
+  看不到「为什么不在」。原实现里 `ctx.provide` 不是函数时**连 warn 都没有**、`provide` 抛错时只有一条 warn，
+  而打包宿主的 `~/.dsh/logs` 是空的——失败理由无处可看。
+- 改动：`browser-fetch` / `browser-quick-search` 两段改为走同一个 `recordProvide(name, factory)`，
+  收集 `{provideApi, provided[], failed[]}`，apply 尾部原子写（tmp+rename）到
+  `<egoStateDir>/activation.json`，字段 `{schema, at, pid, version, provideApi, provided, failed}`。
+  `version` 从本包 `package.json` 现读（不再多一处硬编码）。
+- 不变：provide 时机/服务形状/工具面/路由/失败语义（失败照旧只 warn）全部未动；落盘失败同样只 warn，
+  绝不阻塞挂载。
+- 门禁：`tsc` 干净、`npx vitest run` **1751 passed / 15 skipped**。
+
 ## 1.21.4 (2026-12-01)
 
 **与 `1.21.3` 内容完全相同（同一棵树，仅版本串不同）：npm 的 staged publish 把 1.21.3 的 `latest` 发布扣了约 10 分钟，
