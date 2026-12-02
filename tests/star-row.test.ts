@@ -1,12 +1,13 @@
 /**
- * star-row 副本行为契约（S 档，v3 两行页脚版式）。
+ * star-row 副本行为契约（S 档，v4 三动作描边胶囊版式）。
  *
  * 副本本身由 `_tools/star-row/sync.mjs` 生成（漂移由 `sync.mjs --check` 把门），
  * 这里锁的是**行为**：
- *  - 行1 = 版本 · 问句 · ⭐ star · [我已支持]（按钮与 star 同行）；
- *  - 行2 = 💬 issue（issue 与 star 分离，独占一行）；
- *  - ⭐ / 💬 只跳转不收敛；只有按「我已支持」才写 dsh.star.<ns>.v3.supported=1；
- *  - 收敛态 = 仓库地址 + 💬 issue；两个旧键 v2.dismissed / .dismissed 加载即清、不迁值；
+ *  - 行1 = 版本 · 问句 · [⭐ Star 胶囊] · [我已支持 胶囊]（确认按钮与 star 同行）；
+ *  - 行2 = [💬 issue 胶囊]（issue 与 star 分离，独占一行）；
+ *  - 三个动作统一 `dsh-star-btn` 描边胶囊：⭐ / 💬 是 <a>，只有「我已支持」是 <button>；视觉统一、语义不混；
+ *  - ⭐ / 💬 只跳转不收敛；只有按「我已支持」才写 dsh.star.<ns>.v4.supported=1；
+ *  - 收敛态 = 仓库地址 + 💬 issue 胶囊；三个旧键 v3.supported / v2.dismissed / .dismissed 加载即清、不迁值；
  *  - 10 语随 documentElement.lang 前缀切换。
  */
 import { describe, expect, it, beforeEach } from 'vitest'
@@ -77,16 +78,30 @@ function flatten(node: StubEl, out: (string | Record<string, string>)[] = []) {
 
 const REPO = 'https://github.com/drscrewdriver/dsh-browser-cdp'
 const ISSUES = REPO + '/issues/new'
-const SUPPORT_KEY = 'dsh.star.browser-cdp.v3.supported'
+const SUPPORT_KEY = 'dsh.star.browser-cdp.v4.supported'
+/** v4 加载即清的三个旧键（v3.supported 作废，不迁值）。 */
+const LEGACY_KEYS = [
+  'dsh.star.browser-cdp.v3.supported',
+  'dsh.star.browser-cdp.v2.dismissed',
+  'dsh.star.browser-cdp.dismissed',
+]
 
 /** 按类名在子树里找一个元素。 */
 function byClass(row: StubEl, cls: string): StubEl | undefined {
-  if (row.className === cls) return row
+  // v4 起动作按钮是「dsh-star-btn dsh-star-support」双子类，按空白切词比对。
+  if (row.className.split(/\s+/).includes(cls)) return row
   for (const child of row.children) {
     const hit = byClass(child, cls)
     if (hit !== undefined) return hit
   }
   return undefined
+}
+
+/** 按类名收集子树里所有匹配元素（胶囊三动作要数个数）。 */
+function byClassAll(row: StubEl, cls: string, out: StubEl[] = []): StubEl[] {
+  if (row.className.split(/\s+/).includes(cls)) out.push(row)
+  for (const child of row.children) byClassAll(child, cls, out)
+  return out
 }
 
 /** 按文本找元素（按钮 / ⭐ / 💬 靠文案区分）。 */
@@ -110,7 +125,7 @@ beforeEach(() => {
   }
 })
 
-describe('star-row 副本（S 档 v3 两行页脚）', () => {
+describe('star-row 副本（S 档 v4 三动作描边胶囊）', () => {
   it('渲染两行页脚：行1 版本·问句·⭐star·[我已支持]，行2 💬issue', () => {
     fakeDocument('zh-CN')
     const row = mountStarRow() as unknown as StubEl
@@ -142,6 +157,17 @@ describe('star-row 副本（S 档 v3 两行页脚）', () => {
     expect(btn.type).toBe('button')
     expect(byClass(row, 'dsh-star-cta')).toBeUndefined()
     expect(byClass(row, 'dsh-star-hide')).toBeUndefined()
+  })
+
+  it('三个动作都是 dsh-star-btn 描边胶囊：⭐ / 💬 是 <a>，「我已支持」是 <button>', () => {
+    fakeDocument('zh-CN')
+    const row = mountStarRow() as unknown as StubEl
+    const btns = byClassAll(row, 'dsh-star-btn')
+    expect(btns.length).toBe(3)
+    expect(btns.map((b) => b.tagName).sort()).toEqual(['a', 'a', 'button'])
+    // 两个链接胶囊分别去仓库与 issues；按钮无 href（纯本地收敛动作）
+    expect(btns.filter((b) => b.tagName === 'a').map((b) => b.href).sort()).toEqual([ISSUES, REPO].sort())
+    expect(btns.find((b) => b.tagName === 'button')!.href).toBe('')
   })
 
   it('文案随 documentElement.lang 切换，未知语言回落英文（含 support 键）', () => {
@@ -188,7 +214,7 @@ describe('star-row 副本（S 档 v3 两行页脚）', () => {
     expect(store.get(SUPPORT_KEY)).toBeUndefined()
   })
 
-  it('按「我已支持」才写 v3.supported 并收敛为仓库地址 + 💬 issue', () => {
+  it('按「我已支持」才写 v4.supported 并收敛为仓库地址 + 💬 issue 胶囊', () => {
     fakeDocument('zh-CN')
     const host = new StubEl('div')
     const row = mountStarRow() as unknown as StubEl
@@ -207,7 +233,7 @@ describe('star-row 副本（S 档 v3 两行页脚）', () => {
     expect(flat).not.toContain('去 GitHub 点个 Star')
   })
 
-  it('已支持态（v3.supported=1）：直接给收敛形态，星号话术与按钮都消失', () => {
+  it('已支持态（v4.supported=1）：直接给收敛形态，星号话术与按钮都消失', () => {
     store.set(SUPPORT_KEY, '1')
     fakeDocument('zh-CN')
     const row = mountStarRow() as unknown as StubEl
@@ -219,15 +245,14 @@ describe('star-row 副本（S 档 v3 两行页脚）', () => {
     expect(JSON.stringify(flat)).not.toContain('我已支持')
   })
 
-  it('两个旧键（v2.dismissed / .dismissed）加载即清、不迁值，仍显示完整页脚', () => {
-    store.set('dsh.star.browser-cdp.v2.dismissed', '1')
-    store.set('dsh.star.browser-cdp.dismissed', '1')
+  it('三个旧键（v3.supported / v2.dismissed / .dismissed）加载即清、不迁值，仍显示完整页脚', () => {
+    for (const key of LEGACY_KEYS) store.set(key, '1')
     fakeDocument('zh-CN')
     const row = mountStarRow() as unknown as StubEl
     expect(row.className).toBe('dsh-star-foot')
     expect(JSON.stringify(flatten(row))).toContain('觉得好用')
-    expect(store.has('dsh.star.browser-cdp.v2.dismissed')).toBe(false)
-    expect(store.has('dsh.star.browser-cdp.dismissed')).toBe(false)
+    // 三个旧键都是「加载即清、不迁值」——不迁值意味着 v4 键仍为空
+    for (const key of LEGACY_KEYS) expect(store.has(key)).toBe(false)
     expect(store.has(SUPPORT_KEY)).toBe(false)
   })
 })
