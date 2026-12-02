@@ -27,6 +27,11 @@ const ALLOWED: RegExp[] = [
   /^package-lock\.json$/,
   /^dsh-plugin\.json$/,
   /^src\/client\/build\.ts$/,
+  // STAR_VERSION lives in a sync.mjs-generated block here; it is the fourth
+  // version literal (package.json / dsh-plugin.json / build.ts / this) that a
+  // release commit must carry alongside the other three, so — like build.ts — it
+  // is a version line, not hidden source logic.
+  /^src\/client\/star-row-copy\.ts$/,
   /^CHANGELOG\.md$/,
   /^README\.md$/,
   /^lib\//,
