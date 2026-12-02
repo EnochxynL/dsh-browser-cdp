@@ -1,3 +1,17 @@
+## 1.22.11 (2026-12-03)
+
+**恢复本地无头启动接线 + fetch client 请求时指定有头/无头（均升为三态），仍不含 entryGate。**
+
+在 1.22.10（v1.21.5 基线 + SOCKS5 + 代理拖动）上重放 1.21.6–1.22.1 的 headless 子系统，但**刻意剔除同期引入的 entryGate 配置面**（entryGateOff/subagentAllow/guideSection 及其实现），保住 1.21.5 的无子代理封印行为。
+
+两个 feature：
+
+- **本地无头接线修复**（issue #23）：`resolveEgoEnv` 此前只按平台自动探测设 `EGO_LINUX_HEADLESS`，从不读 `cfg.localHeadless`，且 `--headless` 被 `EGO_CLI_BLOCKED` 挡住——导致受管浏览器在 ego 轨（Windows/macOS）上无头开关完全不生效。现改为 `wantsHeadless = isHeadlessDetected(...) || localHeadless === true`。
+- **三态形态**：`localHeadless` 由布尔升级为 `auto`/`headless`/`headed`（新增 `autoHeadedOnHuman`、`normalizeHeadlessMode`/`headlessModeToBoolean`、`headless-locale.ts`）；设置卡转三态下拉；运行期可经 `bcdp_space op=window` 切换（优先级 user env > runtime override > config）；`auto` 在人工介入时自动升为可见窗口。
+- **fetch client 三态**：`browser-fetch` 的 `quickSearchOptions` 与 `search-chrome` 实例池从布尔 `headless` 升级为 `auto`/`headless`/`headed`，`ensureQuickSearchChrome`/keepAlive 按形态真切。
+
+适配：`b9f71fc`/`b288cc3` 基座含 entryGate，冲突块裹进的 entryGate 字段已全部剔除；补回基线缺失的 `explicitFalse` helper；`release-commit-discipline` 守卫的 ALLOWED 补入 `src/client/star-row-copy.ts`（与 build.ts 同为生成版本行）。门禁：typecheck / 全量 1840 passed / build 均绿。
+
 ## 1.22.10 (2026-12-03)
 
 **基于稳定基线 1.21.5 只重放两项代理功能，绕开 1.22.0+ 的入口门控/分级注入改造。**
