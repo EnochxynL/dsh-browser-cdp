@@ -23,6 +23,19 @@ import {
 } from "../src/index.ts";
 import { SENTINEL } from "../src/util.ts";
 
+// The headed/headless transition assertions below encode a DESKTOP host: both
+// `switchBrowserMode`'s early `if (headed && isHeadlessDetected())` guard and its
+// `effectiveLocalHeadless(cfg)` baseline read the AMBIENT platform/env —
+// isHeadlessDetected() is not injected. On a display-less CI runner (linux without
+// DISPLAY) every "switch to headed" path short-circuits with `no DISPLAY`, and a
+// "switch to headless" that is already auto-headless becomes a no-op, so those
+// desktop-specific contracts are simply not exercisable there. They still run on
+// win32/darwin and any linux session that has a display.
+const HAS_DISPLAY =
+  process.platform === "win32" ||
+  process.platform === "darwin" ||
+  (process.env.DISPLAY !== undefined && process.env.DISPLAY !== "");
+
 const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) });
 
 /**
@@ -100,7 +113,7 @@ afterEach(() => {
   resetHeadlessRuntimeOverride();
 });
 
-describe("switchBrowserMode: headed direction", () => {
+describe.skipIf(!HAS_DISPLAY)("switchBrowserMode: headed direction", () => {
   it("opens the window with --open and does not stop the instance", async () => {
     const { state, respond } = browserState("https://example.com/a");
     const { ctx, calls } = makeHost(respond);
@@ -124,7 +137,7 @@ describe("switchBrowserMode: headed direction", () => {
   });
 });
 
-describe("switchBrowserMode: headless direction", () => {
+describe.skipIf(!HAS_DISPLAY)("switchBrowserMode: headless direction", () => {
   it("stops the instance and records the override", async () => {
     const { respond } = browserState("https://example.com/a");
     const { ctx, calls } = makeHost(respond);
@@ -149,7 +162,7 @@ describe("switchBrowserMode: headless direction", () => {
   });
 });
 
-describe("switchBrowserMode: URL restore", () => {
+describe.skipIf(!HAS_DISPLAY)("switchBrowserMode: URL restore", () => {
   it("reopens the pre-switch URL when the page did not survive", async () => {
     // The page is GONE after the switch: the first read sees the URL, then the
     // host reports an empty page until something navigates it back.
