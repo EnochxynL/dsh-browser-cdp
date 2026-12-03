@@ -224,7 +224,8 @@ export const Config = z.object({
   toolExtended: z.boolean().default(true).description('Extended tiers — power + session (8 tools: raw CDP / http / upload / download / dialog / captcha / auth_flush / login_import). Off = sealed even after browser activity.').volatile(),
   toolEscape: z.boolean().default(true).description('Escape-hatch tier (1 tool: script — run an arbitrary heredoc with page/browser/taskSpaces/fetch/cdp preloaded; verbatim:true reproduces the old bare-heredoc cli behaviour). Sealed until browser activity like every other non-core tier: call bcdp_status first, then it appears. Off = sealed.').volatile(),
   toolJudge: z.boolean().default(true).description('Judgement tier (5 bcdp_jev_* tools). On still requires a JEV or Laya key: without one they can only answer "not configured", so they stay sealed anyway.').volatile(),
-  sessionScopedPulse: z.boolean().default(true).description('Per-session unlock: when on, calling bcdp_status in session A only unlocks tools for session A — other sessions stay at their own depth. When off, any session\'s unlock is process-wide (historical behaviour). Falls back to off when the host does not expose agent-scoped tool restriction.').volatile(),
+  subagentAllow: z.array(z.string()).default([]).description('Tools (or the surface name `browser`) a SUBAGENT may see. Empty (default) = no bcdp_* tool is injected for subagents — not even the bcdp_help entry, because the entry is the switch that drags all 37 tools back into the context.').volatile(),
+  sessionScopedPulse: z.boolean().default(true).description('DEPRECATED / always on: lazy unlock is per-session by construction now (the visibility decision runs per agent step). Kept only so old YAML still parses; the only place it still matters is a host without `when` support, where isolation degrades to instance level (doctor shows mode=legacy).').volatile(),
   // Issue #22 M-B + 1.22.0 F1: three-state switch. `auto` follows the platform
   // probe below (linux without a desktop → headless, win32/darwin → headed) and
   // may still be promoted to a visible window on a human step
@@ -667,6 +668,11 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     toolExtended: tierOpenByDefault(config.toolExtended),
     toolEscape: tierOpenByDefault(config.toolEscape),
     toolJudge: tierOpenByDefault(config.toolJudge),
+    // 子代理白名单（工具名 / 面名）：去空白、去空项、去重，顺序保持。
+    // 空数组 = 子代理零工具（默认，见 src/toolGate.ts 的 gateAllows ②）。
+    subagentAllow: Array.isArray(config.subagentAllow)
+      ? [...new Set(config.subagentAllow.map((raw) => String(raw ?? '').trim()).filter((raw) => raw !== ''))]
+      : [],
     sessionScopedPulse: tierOpenByDefault(config.sessionScopedPulse),
     // Issue #22 M-B / 1.22.0 F1: three-state in, ONE effective boolean out.
     // `auto` (or a missing field) is folded through the same platform predicate

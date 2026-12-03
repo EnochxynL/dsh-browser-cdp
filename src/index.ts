@@ -49,7 +49,9 @@ import { EGO_HELP_INDEX } from './help.ts'
 import { HUMAN_CHECK_PROBE } from './captcha.ts'
 import { Config as ConfigSchema, resolveConfig, judgeSettingsOf, EGO_CLI_BLOCKED, CHROME_BLOCKED, filterArgs, DEFAULT_SPACE, AUTO_SPACE_SENTINEL } from './config.ts'
 import { installSettingsAuto, registerSettingsBridge } from './settings.ts'
-import { BATCH_ORDER, createTierInjector, judgeConfigured, TIER_MEMBERS, toolAllowed, unknownTieredTools, type TierInjector, type TierPolicy } from './toolTiers.ts'
+import { judgeConfigured, tierOfTool, tierOpen, toolAllowed, unknownTieredTools, type TierPolicy } from './toolTiers.ts'
+import { kindSupportsTool } from './toolKinds.ts'
+import { anyUnlocked, createGateState, describeGate, gateAllows, hostSupportsWhen, pruneSessions, pulseSession, type GateAgent, type GatePolicy } from './toolGate.ts'
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN, safeEvalWrap } from './util.ts'
 import { FAILURE_PROPS, normalizeFailure } from './errors.ts'
@@ -1774,6 +1776,8 @@ interface EgoRuntimeConfig {
   readonly toolExtended: boolean
   readonly toolEscape: boolean
   readonly toolJudge: boolean
+  /** 子代理可见的工具白名单（工具名或面名 `browser`）；空 = 子代理零工具。 */
+  readonly subagentAllow: string[]
   readonly sessionScopedPulse: boolean
   // ── R1/R7: connection sequence + activation ─────────────────────────────
   readonly links: BrowserLink[]
@@ -1845,6 +1849,8 @@ interface TierView {
   pulse: (sessionId?: string) => void
   active: () => boolean
   surface: () => { live: string[]; sealed: string[] }
+  /** doctor 的会话行：mode / 会话数 / 各自深度 / 子代理白名单。 */
+  gateLine: () => string
 }
 
 /**
@@ -3219,6 +3225,21 @@ function scopeProbeLine(): string {
 // ── plugin entry ────────────────────────────────────────────────────────────
 export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   installScopeProbe(ctx)
+  // ── HTTP 面先注册，与门控/工具面解耦 ──────────────────────────────────
+  // 隔离只发生在**工具注入面**。面板与设置页经回环 server 访问 /api/bcdp/*
+  // 与 /bcdp/api/*，这些路由必须与门控无关地注册：组件装配失败时绝不能让
+  // Electron 渲染端拿到 404（面板空白、设置页读不到，同一个根因）。
+  // 回调可能在挂载完成前就触发（服务已可用），所以先排队、下方装配完成后补装。
+  let installHttpSurface: ((wctx: EgoContext) => void) | null = null
+  const pendingHttpCtx: EgoContext[] = []
+  try {
+    ctx.inject?.(['webServer'], (wctx) => {
+      if (installHttpSurface) installHttpSurface(wctx)
+      else pendingHttpCtx.push(wctx)
+    })
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-browser-cdp: webServer inject unavailable: ${(error as Error)?.message ?? error}`)
+  }
   // Install the config bridge first: the composition entry handed to apply()
   // feeds every field into cfg via getters (volatile fields arrive as live
   // refs and are dereferenced per read), so each spawn sees the latest value
@@ -3302,6 +3323,8 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     get toolEscape() { return resolveConfig(bridge.source() as RawConfig).toolEscape },
     get toolJudge() { return resolveConfig(bridge.source() as RawConfig).toolJudge },
     get sessionScopedPulse() { return resolveConfig(bridge.source() as RawConfig).sessionScopedPulse },
+    // 子代理白名单（工具名 / 面名 `browser`）；空 = 子代理零 bcdp_*（含入口工具）。
+    get subagentAllow() { return resolveConfig(bridge.source() as RawConfig).subagentAllow },
     // ── R1: CDP sequence + activation ────────────────────────────────────
     get links() { return resolveConfig(bridge.source() as RawConfig).links },
     // Read from the RAW source on purpose: the drop count only exists before
@@ -3362,157 +3385,134 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     get jevStepBudget() { return judgeSettingsOf(resolveConfig(bridge.source() as RawConfig)).stepBudget },
     get jevWallMs() { return judgeSettingsOf(resolveConfig(bridge.source() as RawConfig)).wallMs },
   }
-  // ── 工具分级注入 ──────────────────────────────────────────────────────
-  // 以前挂载时一次性把 41 — bcdp_* 工具注册进宿主工具表，每个会话每一轮都—  // schema 成本（实— desc+params — 25.6K 字符），而不碰浏览器的会话一个也用不上—  // 现在把「谁能出现在模型面前」交— src/toolTiers.ts 的策略，注册时机由这—  // 控制器执行：封印 = 反注册（从工具列表消失），不是执行期拒绝——与
-  // prime-memory 的工具组封印同式—
-  let browserActive = false
-  // ── Per-session depth tracking ──────────────────────────────────────────
-  // When sessionScopedPulse is ON: each session's pulse advances only its own
-  // depth; the global browseBatchDepth (which drives tierAllowed/registration)
-  // is the MAX across all sessions. Visibility isolation requires host-level
-  // restrict; without it, registration stays process-wide but per-session
-  // idle sealing still works correctly.
-  const sessionDepth = new Map<string, number>()
-  let browseBatchDepth = 0
-
-  /** Compute max depth from all tracked sessions, or 0 if none. */
-  const maxSessionDepth = (): number => {
-    let m = 0
-    for (const d of sessionDepth.values()) if (d > m) m = d
-    return m
+  // ── 工具可见性门控：注册面固定 + `when` 逐 agent 求值 ────────────────
+  // 以前「封印 = 反注册」：活动状态是进程级布尔，于是会话 A 的解锁必然漏给 B
+  // （lazy 实际是实例级）；反注册还会让 ctx.tools.restrict() / preset toolFilter
+  // 的静态名单失效。现在 37 个工具在挂载时**一次性注册**，可见性全部交给宿主的
+  // when（false 时从声明与派发**同时**移除，逐 agent、逐 step 求值）。判定是
+  // src/toolGate.ts 的纯函数（同步、无 IO、异常 fail-open），本段只负责接线。
+  const gateState = createGateState()
+  /**
+   * 宿主能力探测。判不出 = 退化到实例级（全部注册、不按会话收窄）并**明确
+   * warn** + doctor 行，绝不静默——when 是 0.2.2 线才有的注册选项。
+   */
+  const hostWhen = hostSupportsWhen((ctx as unknown as { tools?: unknown }).tools)
+  if (!hostWhen) {
+    // 不静默：老宿主（< 0.2.2 线）没有 ToolRegistrationOptions.when，逐会话隔离
+    // 无法实现，于是退化到实例级——所有 bcdp_* 对每个 agent 都可见。doctor 行
+    // 会同时显示 mode=legacy，用户不必猜。
+    ctx.logger?.warn?.(
+      'dsh-browser-cdp: host does not support tools.register(def,{when}) — per-session tool gating ' +
+        'unavailable; every bcdp_* tool stays registered for every agent (instance level). ' +
+        'Hosts on the 0.2.2+ line support it; nothing else changes.',
+    )
   }
 
-  const tiers: TierInjector = createTierInjector({
-    register: (tool) => {
-      // Failure contract (src/errors.ts): every failed result leaves this
-      // wrapper with code / retry / actionSent / hint. One place covers all
-      // 35 tools (and the legacy ego_* aliases, which reuse this execute).
-      // Success values and already-classified failures pass through untouched.
-      const original = (tool as { execute?: unknown }).execute
-      const registered =
-        typeof original === 'function'
-          ? {
-              ...tool,
-              execute: async (args: unknown, exec: unknown) =>
-                normalizeFailure(
-                  String((tool as { name?: unknown }).name ?? ''),
-                  await (original as (a: unknown, e: unknown) => Promise<unknown>)(args, exec),
-                ),
-            }
-          : tool
-      const dispose = ctx.tools.register(registered as typeof tool) as unknown as () => void
-      // Cordis lifecycle: unregister the tool when the plugin unmounts.
-      ctx.effect?.(() => dispose)
-      return dispose
-    },
-    policy: () => ({
-      injection: cfg.toolInjection,
-      toolBrowse: cfg.toolBrowse,
-      toolExtended: cfg.toolExtended,
-      toolEscape: cfg.toolEscape,
-      toolJudge: cfg.toolJudge,
-      judgeConfigured: judgeConfigured({ jevKey: cfg.jevKey, layaKey: cfg.layaKey }),
-      active: browserActive,
-      batchDepth: browseBatchDepth,
-      // kind 闸：链路类型是设置里的静态值（volatile），冷启动即可收窄；
-      // 未知 kind 走 'cdp'（全开），宁可多给不可误封。
-      backendKind: backendKindOf(resolveEffectiveLink(cfg.links, cfg.activeTargetId)?.link?.kind),
-    }),
-    logger: ctx.logger,
+  /** 某会话深度下的分级策略快照（每次重读 volatile 活引用）。 */
+  const tierPolicyAt = (sessionDepth: number): TierPolicy => ({
+    injection: cfg.toolInjection,
+    toolBrowse: cfg.toolBrowse,
+    toolExtended: cfg.toolExtended,
+    toolEscape: cfg.toolEscape,
+    toolJudge: cfg.toolJudge,
+    judgeConfigured: judgeConfigured({ jevKey: cfg.jevKey, layaKey: cfg.layaKey }),
+    // kind 闸：链路类型是设置里的静态值（volatile），冷启动即可收窄；
+    // 未知 kind 走 'cdp'（全开），宁可多给不可误封。
+    backendKind: backendKindOf(resolveEffectiveLink(cfg.links, cfg.activeTargetId)?.link?.kind),
+    sessionDepth,
   })
 
-  /**
-   * Apply per-session restrict to hide globally-registered tools that exceed
-   * the calling agent's own depth. Best-effort: silently no-ops when the host
-   * does not expose agent-scoped restriction (plugin fiber is not an agent scope).
-   */
-  const tryRestrictSession = (sessionId: string | undefined): void => {
-    if (!cfg.sessionScopedPulse || !sessionId) return
-    // Attempt via ctx.tools.restrict (host API).
-    try {
-      const depth = sessionDepth.get(sessionId) ?? 0
-      const allowed = new Set<string>()
-      // core always visible
-      for (const n of TIER_MEMBERS.core) allowed.add(n)
-      // Build a session-local policy: this session's own depth/active
-      const pol: TierPolicy = {
-        injection: cfg.toolInjection,
-        toolBrowse: cfg.toolBrowse,
-        toolExtended: cfg.toolExtended,
-        toolEscape: cfg.toolEscape,
-        toolJudge: cfg.toolJudge,
-        judgeConfigured: judgeConfigured({ jevKey: cfg.jevKey, layaKey: cfg.layaKey }),
-        active: depth > 0,
-        batchDepth: depth,
-        backendKind: backendKindOf(resolveEffectiveLink(cfg.links, cfg.activeTargetId)?.link?.kind),
-      }
-      // Only restrict among tools that are ALREADY globally registered;
-      // the filter hides those this session hasn't earned.
-      for (const name of tiers.surface().live) {
-        if (toolAllowed(name, pol)) allowed.add(name)
-      }
-      const restrictFn = (ctx.tools as unknown as Record<string, unknown>).restrict
-      if (typeof restrictFn === 'function') {
-        (restrictFn as (f: { allow: string[] }) => void)({ allow: [...allowed] })
-      }
-    } catch {
-      // Restrict unavailable from plugin fiber scope; degrade silently.
+  /** 与 agent 无关的那部分判定事实（分级开关 + kind 可翻译性 + 评审配置）。 */
+  const gatePolicy = (): GatePolicy => {
+    const base = tierPolicyAt(0)
+    return {
+      injection: base.injection,
+      subagentAllow: cfg.subagentAllow ?? [],
+      judgeConfigured: base.judgeConfigured,
+      // core 级不参与这两条闸——gateAllows 自己跳过它。
+      tierOpen: (tool) => tierOpen(tierOfTool(tool), base),
+      kindSupports: (tool) => kindSupportsTool(tool, base.backendKind ?? 'none'),
     }
   }
 
+  /** 宿主的 when 谓词工厂；不支持 when 的宿主返回 undefined（注册时不传第二参）。 */
+  const whenFor = (name: string) =>
+    hostWhen
+      ? (c: { agent?: GateAgent }) => gateAllows(c?.agent, name, gateState, gatePolicy())
+      : undefined
+
   /**
-   * Activity pulse: advance browse batch depth. When sessionScopedPulse is ON
-   * and a sessionId is given, only that session's depth advances; the global
-   * depth = max across sessions drives tier registration. Without restrict
-   * support the effect is still beneficial for per-session sealAfterReap.
+   * 一次活动脉冲：只推进**该会话**的解锁深度。没有 sessionId 的调用（全局 / 后台）
+   * 不改变任何会话的深度——否则一次全局调用会把所有人一起解锁。
    */
   const pulseActivity = (sessionId?: string): void => {
-    const before = browseBatchDepth
-    browserActive = true
-    if (cfg.sessionScopedPulse && sessionId) {
-      const cur = Math.min(BATCH_ORDER.length, (sessionDepth.get(sessionId) ?? 0) + 1)
-      sessionDepth.set(sessionId, cur)
-      browseBatchDepth = Math.max(browseBatchDepth, maxSessionDepth())
-    } else {
-      browseBatchDepth = Math.min(BATCH_ORDER.length, browseBatchDepth + 1)
-    }
-    if (before !== browseBatchDepth) tiers.reapply()
-    if (cfg.sessionScopedPulse && sessionId) tryRestrictSession(sessionId)
+    pulseSession(gateState, sessionId)
   }
-  // markEgoToolCall fires the activity listener with sessionId
+  // markEgoToolCall 带着 sessionId 触发活动监听器。
   {
     const offActivity = onEgoActivity(pulseActivity)
     ctx.effect?.(() => offActivity)
   }
-  /**
-   * Seal: idle reaper resets depths. With sessionScopedPulse, only sessions
-   * whose last activity exceeded the timeout are sealed; when ALL are idle the
-   * global depth drops to 0 (same observable behaviour as before).
-   */
+
+  /** idle 回收：逐会话清掉超时的解锁，其它会话不受影响（以前是全局清空）。 */
   const sealAfterReap = (): void => {
-    if (cfg.toolInjection !== 'lazy' || !browserActive) return
-    if (cfg.sessionScopedPulse && sessionDepth.size > 0) {
-      // All sessions idle → reset global; individual session reset handled by
-      // per-session timestamps in the reaper (simplified: bulk reset here).
-      sessionDepth.clear()
-      browseBatchDepth = 0
-    } else {
-      browseBatchDepth = 0
-    }
-    browserActive = false
-    tiers.reapply()
+    pruneSessions(gateState, Math.max(1, cfg.idleTimeoutMin) * 60_000)
   }
+
+  /**
+   * 注入面（诊断 / 面板 / bcdp_status 用）：按「未解锁的根会话」算 live/sealed
+   * —— 就是模型冷启动看到的面。真正的可见性仍由 when 逐 agent 判定。
+   */
+  const surfaceNow = (): { live: string[]; sealed: string[] } => {
+    const p = tierPolicyAt(0)
+    const live: string[] = []
+    const sealed: string[] = []
+    for (const key of toolHandles.keys()) (toolAllowed(key, p) ? live : sealed).push(key)
+    return { live, sealed }
+  }
+
   const tierView: TierView = {
     pulse: pulseActivity,
-    active: () => browserActive,
-    surface: () => tiers.surface(),
+    active: () => anyUnlocked(gateState),
+    surface: surfaceNow,
+    gateLine: () =>
+      describeGate(gateState, hostWhen ? 'when' : 'legacy') +
+      ` subagent=${cfg.subagentAllow.length === 0 ? 'off' : cfg.subagentAllow.join(',')}`,
   }
   // 已注册工具的句柄表：`/bcdp tabs|shot` 复用同一实现（同一 buildScript / ego 锁），
   // 不另写探测脚本，也不经过模型工具面。
   const toolHandles = new Map<string, ToolHandle>()
+  /**
+   * 一次性注册（**永不反注册**）：失败归一化包装 + `when` 谓词。
+   *
+   * `when` 只回答「这一步看不看得见」；注册面本身固定，所以 preset `toolFilter`
+   * / `ctx.tools.restrict()` 的静态名单永远有效——这正是过去「封印 = 反注册」
+   * 最坏的副作用。
+   */
+  const registerTool = (tool: ToolHandle): void => {
+    const name = String((tool as { name?: unknown }).name ?? '')
+    const original = (tool as { execute?: unknown }).execute
+    // Failure contract (src/errors.ts): every failed result leaves this wrapper
+    // with code / retry / actionSent / hint. One place covers all tools (and the
+    // legacy ego_* aliases, which reuse this execute). Success values and
+    // already-classified failures pass through untouched.
+    const registered =
+      typeof original === 'function'
+        ? {
+            ...tool,
+            execute: async (a: unknown, e: unknown) =>
+              normalizeFailure(name, await (original as (a: unknown, e: unknown) => Promise<unknown>)(a, e)),
+          }
+        : tool
+    const when = whenFor(name)
+    const register = ctx.tools.register as unknown as (t: unknown, o?: unknown) => () => void
+    const dispose = register(registered, when ? { when } : undefined)
+    // Cordis lifecycle: unregister the tool when the plugin unmounts.
+    ctx.effect?.(() => dispose)
+  }
   const reg = (tool: ToolHandle): void => {
     toolHandles.set(tool.name, tool)
-    tiers.offer(tool)
+    registerTool(tool)
     // T8.5: optional ego_* aliases for scripts written before the bcdp_*
     // rename. Off by default; the old names collide with the upstream
     // ego-browser plugin, so enabling this IS the opt-in to that conflict.
@@ -3520,7 +3520,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     if (cfg.legacyEgoToolNames && typeof tool.name === 'string' && tool.name.startsWith('bcdp_')) {
       const alias = { ...tool, name: 'ego_' + tool.name.slice('bcdp_'.length) } as ToolHandle
       try {
-        tiers.offer(alias)
+        registerTool(alias)
       } catch (error) {
         ctx.logger?.warn?.(`dsh-browser-cdp: legacy alias ${alias.name} not registered: ${(error as Error).message}`)
       }
@@ -3533,15 +3533,24 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // Same seam, second owner: obscura scopes state per websocket, so it drives its
   // own session instead of going through the ego runtime (see runtime/obscura-runtime.ts).
   setObscuraExecutor((req) => tryObscuraExecute(ctx, cfg, req.tool, req.args, req.task))
-  registerEgoStatus(ctx, cfg, reg, tierView)
-  registerAuthFlush(ctx, cfg, reg)
-  registerLoginImport(ctx, cfg, reg)
-  registerActionTools(ctx, cfg, reg)
-  registerHelpAndDoctor(ctx, cfg, reg, tierView)
+  // 工具面装配失败只降级警告：HTTP 面（/api/bcdp/*、/bcdp/api/*、spaces 路由）
+  // 与门控/工具面**解耦**，绝不能让一次注册异常把整个 apply() 打断——那正是
+  // Electron 渲染端访问回环 server 拿到 404（面板空白、设置页读不到）的成因。
+  try {
+    registerEgoStatus(ctx, cfg, reg, tierView)
+    registerAuthFlush(ctx, cfg, reg)
+    registerLoginImport(ctx, cfg, reg)
+    registerActionTools(ctx, cfg, reg)
+    registerHelpAndDoctor(ctx, cfg, reg, tierView)
+  } catch (error) {
+    ctx.logger?.warn?.(
+      `dsh-browser-cdp: tool surface assembly degraded (HTTP surface unaffected): ${(error as Error).message}`,
+    )
+  }
   // 注入面与分级表自检：出现表上没登记的名—= 它落到了默认 extended，lazy 模式
   // 下会被悄悄延后注入。测试拦在前面，这条 warn 负责漏网时看得见—
   {
-    const s = tiers.surface()
+    const s = surfaceNow()
     const unlisted = unknownTieredTools([...s.live, ...s.sealed])
     if (unlisted.length > 0) {
       ctx.logger?.warn?.(`dsh-browser-cdp: tools missing from the tier table (defaulted to power): ${unlisted.join(' ')}`)
@@ -3663,7 +3672,8 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   }
 
   // 设置页翻 toolInjection / toolBrowse / toolExtended / toolEscape / toolJudge — volatile 热更 —当场重算注入—  // （与 prime-memory — applyToolSeals 同式：不需要重启插件）—
-bridge.onChange(() => tiers.reapply())
+// 注册面固定 + 判定逐次求值，设置热更不需要重排注入面（以前这里 reapply 反注册）。
+bridge.onChange(() => { /* volatile reads happen inside whenFor/gatePolicy */ })
 
   // ── R1: CDP attach cache — the bridge between settings and every spawn ────
   // `resolveEgoEnv` is synchronous and reads `defaultAttachCache`, so the cache
@@ -4361,7 +4371,7 @@ bridge.onChange(() => tiers.reapply())
   // forever, zero errors). The official optional-service pattern is a nested
   // inject: the callback runs only once the service is available, and no-ops
   // on hosts without a web server (TUI / headless stay tools-only).
-  ctx.inject?.(['webServer'], (wctx) => {
+  installHttpSurface = (wctx) => {
     try {
       // One runner instance: the close path and the size/navigate/switch actions
       // must serialize behind the SAME ego lock, not two.
@@ -4655,7 +4665,9 @@ bridge.onChange(() => tiers.reapply())
         `dsh-browser-cdp: settings bridge init failed: ${(err as Error)?.message ?? err}`,
       )
     }
-  })
+  }
+  // 补装排队的那次（回调早于装配完成时发生）
+  for (const pending of pendingHttpCtx.splice(0)) installHttpSurface(pending)
   // Idle reaper (issue #47, opt-in via the idleTimeoutMin setting): the
   // backing Chromium is a singleton that otherwise only stops on --stop or
   // host teardown — measured at ~425 MB idle. After N minutes without an
@@ -6460,6 +6472,8 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
             ` judge=${cfg.toolJudge ? 'open' : 'sealed'} judgeKey=${key ? 'set' : 'none'}` +
             ` active=${tiers.active() ? 'yes' : 'no'} — live ${s.live.length} / sealed ${s.sealed.length}`,
           )
+          // 会话维度：谁是会话、各自解锁到第几批、子代理白名单开没开。
+          lines.push(tiers.gateLine())
         }
         // Automatic sources: the panel's failure mode is "nothing happens and
         // nobody can say why", so the doctor quotes the counters and names the

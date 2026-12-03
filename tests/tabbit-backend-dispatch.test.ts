@@ -22,12 +22,23 @@ const mountTabbit = (initialPayload: Record<string, unknown> = { ok: true }) => 
   let overflow: { resourceId: string; byteLength: number; pages: Array<{ data: string; nextOffset: number; eof: boolean }> } | null = null;
   let overflowPage = 0;
   const handles = new Map<string, any>();
+  /** 宿主的 when 谓词（注册面固定后，可见性由它判定）。 */
+  const whens = new Map<string, (c: any) => boolean>();
   const calls: Array<{ argv: string[]; stdin: string }> = [];
   const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) });
+  const ROOT = { id: "agent-root", session: { id: "root", header: { delegationDepth: 0 } } };
+  /** 根会话（depth 0、always 模式）此刻能不能看见这个工具。 */
+  const visible = (name: string): boolean => {
+    const when = whens.get(name);
+    return when ? when({ agent: ROOT, modelSelection: { provider: "x", model: "y" }, signal: new AbortController().signal }) : true;
+  };
   const ctx: any = {
     tools: {
-      register: (tool: any) => {
+      // 现代宿主：step 时激活解析器存在 → when 可用。
+      resolve: () => ({ dispose() {}, view: () => new Map() }),
+      register: (tool: any, options?: { when?: (c: any) => boolean }) => {
         handles.set(tool.name, tool);
+        if (typeof options?.when === "function") whens.set(tool.name, options.when);
         return () => {};
       },
     },
@@ -81,7 +92,7 @@ const mountTabbit = (initialPayload: Record<string, unknown> = { ok: true }) => 
     const value = await handles.get(name).execute(args, {});
     return { value, call: calls[calls.length - 1], spawned: calls.length > before };
   };
-  return { run, handles, calls, setPayload: (p: Record<string, unknown>) => { payload = p }, setFailure: (f: { code: string; message: string } | null) => { failure = f }, setOverflow: (o: typeof overflow) => { overflow = o; overflowPage = 0 } };
+  return { run, handles, calls, visible, visibleNames: () => [...handles.keys()].filter((n) => visible(n)), setPayload: (p: Record<string, unknown>) => { payload = p }, setFailure: (f: { code: string; message: string } | null) => { failure = f }, setOverflow: (o: typeof overflow) => { overflow = o; overflowPage = 0 } };
 };
 
 describe("bcdp_js on the tabbit backend", () => {
@@ -333,15 +344,17 @@ describe("snapshot refs on the tabbit backend", () => {
 describe("tools the tabbit channel cannot translate", () => {
   // kind 闸的本职：翻译不了的工具根本不进注入面——比「注入了、一调就报错」更好，
   // 模型不会看到一条它永远走不通的入口。
-  it("bcdp_cdp is not even registered while tabbit is the activated channel", () => {
-    const { handles } = mountTabbit();
-    expect(handles.get("bcdp_cdp")).toBeUndefined();
+  // 1.23.0：注册面固定（37 件一次性注册），kind 闸落在宿主的 when 上——
+  // 判据从「有没有注册」变成「这一步看不看得见」。模型看到的仍然是收窄后的面。
+  it("bcdp_cdp is invisible while tabbit is the activated channel", () => {
+    const { visible } = mountTabbit();
+    expect(visible("bcdp_cdp")).toBe(false);
   });
 
-  it("bcdp_download and bcdp_wait are not registered either", () => {
-    const { handles } = mountTabbit();
-    expect(handles.get("bcdp_download")).toBeUndefined();
-    expect(handles.get("bcdp_wait")).toBeUndefined();
+  it("bcdp_download and bcdp_wait are invisible either", () => {
+    const { visible } = mountTabbit();
+    expect(visible("bcdp_download")).toBe(false);
+    expect(visible("bcdp_wait")).toBe(false);
   });
 
   it("the tools that ARE registered on tabbit all answer on the tabbit channel", async () => {
@@ -412,15 +425,16 @@ describe("bcdp_status reports the channel and the injection face", () => {
     expect(second.value).not.toHaveProperty("facades");
   });
 
-  it("toolFace matches the tools actually registered on the host", async () => {
-    // 两个不变量：live 就是真实注册面；live+sealed 等于全量工具表。
-    // （kind 闸生效后 tabbit 上只会注册支持面内的工具，这正是收窄的直证。）
-    const { run, handles } = mountTabbit();
+  it("toolFace matches the tools actually VISIBLE on the host", async () => {
+    // 两个不变量：live 就是此刻真正的可见面（\`when\` 判真的那批）；live+sealed
+    // 等于全量工具表。注册面固定（37 件都注册过），收窄发生在可见性判定上。
+    const { run, handles, visible, visibleNames } = mountTabbit();
     const { value } = await run("bcdp_status", {});
-    expect(handles.size).toBe(value.toolFace.live);
+    expect(handles.size).toBe(37);
+    expect(value.toolFace.live).toBe(visibleNames().length);
     // 1.21.0: bcdp_vault (session) + bcdp_proxy (act) join the surface.
     expect(value.toolFace.live + value.toolFace.sealed).toBe(37);
-    expect(handles.has("bcdp_cdp")).toBe(false);
-    expect(handles.has("bcdp_download")).toBe(false);
+    expect(visible("bcdp_cdp")).toBe(false);
+    expect(visible("bcdp_download")).toBe(false);
   });
 });

@@ -5,8 +5,8 @@ import {
   TIER_MEMBERS,
   TIER_OF_TOOL,
   bareToolName,
+  registeredNames,
   batchOfTool,
-  createTierInjector,
   judgeConfigured,
   tierAllowed,
   tierOfTool,
@@ -16,24 +16,23 @@ import {
 } from "../src/toolTiers.ts";
 
 /** src/index.ts 里真实注册的全部 bcdp_* 工具名（分级表的对照源）。 */
-const registeredNames = async (): Promise<string[]> => {
+const sourceRegisteredNames = async (): Promise<string[]> => {
   const src = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
   return [...new Set([...src.matchAll(/name: '(bcdp_[a-z0-9_]+)'/g)].map((m) => m[1]))];
 };
 
 const P = (over: Partial<TierPolicy> = {}): TierPolicy => ({
   injection: "lazy", toolBrowse: true, toolExtended: true, toolEscape: true, toolJudge: true,
-  judgeConfigured: true, active: false, ...over,
+  judgeConfigured: true, sessionDepth: 0, ...over,
 });
 
-const sorted0 = (names: readonly string[]) => [...names].sort();
 /** 需要活动闸（部分还需批次深度）的非 core 批次。 */
 // 1.7.0：`escape` 加入此列——它的「不吃活动闸」豁免已移除，现与其它非 core 批同闸。
 const GATED = ["act", "observe", "wait", "power", "session", "escape", "judge"] as const;
 
 describe("tier table coverage", () => {
   it("the table covers every registered bcdp_* tool, with no stale entries", async () => {
-    const names = await registeredNames();
+    const names = await sourceRegisteredNames();
     const listed = Object.values(TIER_MEMBERS).flat();
     // 双向对齐：源码里注册的每个名字都在表上，表上每个名字都还在源码里。
     expect(names.slice().sort()).toEqual(listed.slice().sort());
@@ -131,17 +130,18 @@ describe("tierAllowed policy gates", () => {
 
   it("escape now waits for activity like every other tier (its switch still seals it)", () => {
     // 1.7.0：冷启动不再可用——先调 bcdp_status 才能拿到逃生舱（代价换来常驻面收窄）。
-    expect(tierAllowed("escape", P({ active: false, batchDepth: 0 }))).toBe(false);
-    expect(tierAllowed("escape", P({ active: true, batchDepth: 0 }))).toBe(true);
+    expect(tierAllowed("escape", P({ sessionDepth: 0 }))).toBe(false);
+    // 一次活动（任意深度 >= 1）就放行；escape 不是渐进批。
+    expect(tierAllowed("escape", P({ sessionDepth: 1 }))).toBe(true);
     // 但开关仍然是硬锁。
-    expect(tierAllowed("escape", P({ active: true, toolEscape: false }))).toBe(false);
+    expect(tierAllowed("escape", P({ sessionDepth: 3, toolEscape: false }))).toBe(false);
     // always 模式同样受开关约束。
     expect(tierAllowed("escape", P({ injection: "always", toolEscape: false }))).toBe(false);
   });
 
   it("every other gated tier still waits for browser activity in lazy mode", () => {
-    const sealed = P({ active: false, batchDepth: 0 });
-    const open = P({ active: true });
+    const sealed = P({ sessionDepth: 0 });
+    const open = P({ sessionDepth: 3 });
     for (const tier of GATED) {
       expect(tierAllowed(tier, sealed), `${tier} should be sealed`).toBe(false);
       expect(tierAllowed(tier, open), `${tier} should be open`).toBe(true);
@@ -149,7 +149,7 @@ describe("tierAllowed policy gates", () => {
   });
 
   it("a tier switch is a hard lock: activity cannot open a sealed tier", () => {
-    const active = P({ active: true });
+    const active = P({ sessionDepth: 3 });
     expect(tierAllowed("power", { ...active, toolExtended: false })).toBe(false);
     expect(tierAllowed("session", { ...active, toolExtended: false })).toBe(false);
     expect(tierAllowed("act", { ...active, toolBrowse: false })).toBe(false);
@@ -159,23 +159,23 @@ describe("tierAllowed policy gates", () => {
   });
 
   it("one switch covers its whole group (browse → act/observe/wait, extended → power/session)", () => {
-    const off = P({ active: true, toolBrowse: false });
+    const off = P({ sessionDepth: 3, toolBrowse: false });
     for (const tier of ["act", "observe", "wait"] as const) expect(tierAllowed(tier, off)).toBe(false);
-    const off2 = P({ active: true, toolExtended: false });
+    const off2 = P({ sessionDepth: 3, toolExtended: false });
     for (const tier of ["power", "session"] as const) expect(tierAllowed(tier, off2)).toBe(false);
   });
 
   it("always mode ignores the activity flag but not the switches", () => {
     for (const tier of GATED) {
-      expect(tierAllowed(tier, P({ injection: "always", active: false }))).toBe(true);
-      expect(tierAllowed(tier, P({ injection: "always", active: false, toolBrowse: false, toolExtended: false, toolEscape: false, toolJudge: false }))).toBe(false);
+      expect(tierAllowed(tier, P({ injection: "always", sessionDepth: 0 }))).toBe(true);
+      expect(tierAllowed(tier, P({ injection: "always", sessionDepth: 0, toolBrowse: false, toolExtended: false, toolEscape: false, toolJudge: false }))).toBe(false);
     }
   });
 
   it("the judge tier needs BOTH its switch open and a configured key", () => {
-    expect(tierAllowed("judge", P({ toolJudge: false, active: true }))).toBe(false);
-    expect(tierAllowed("judge", P({ judgeConfigured: false, active: true }))).toBe(false);
-    expect(tierAllowed("judge", P({ active: true }))).toBe(true);
+    expect(tierAllowed("judge", P({ toolJudge: false, sessionDepth: 3 }))).toBe(false);
+    expect(tierAllowed("judge", P({ judgeConfigured: false, sessionDepth: 3 }))).toBe(false);
+    expect(tierAllowed("judge", P({ sessionDepth: 3 }))).toBe(true);
   });
 
   it("judgeConfigured reads keys, not URLs (layaUrl has a non-empty default)", () => {
@@ -187,103 +187,24 @@ describe("tierAllowed policy gates", () => {
   });
 });
 
-describe("tier injector controller", () => {
-  /** 假宿主：记录注册/反注册，disposer 可观察。 */
-  const harness = (initial: TierPolicy) => {
-    let policy = initial;
-    const live: string[] = [];
-    const disposals: string[] = [];
-    const injector = createTierInjector({
-      register: (tool) => {
-        const name = String(tool.name);
-        live.push(name);
-        return () => {
-          disposals.push(name);
-          live.splice(live.indexOf(name), 1);
-        };
-      },
-      policy: () => policy,
-    });
-    return {
-      injector,
-      live,
-      disposals,
-      setPolicy: (next: TierPolicy) => { policy = next; },
-      offer: (name: string) => injector.offer({ name }),
-    };
-  };
-
-  it("lazy mount registers the core entry alone, and keeps the rest pending", () => {
-    const h = harness(P({ active: false, batchDepth: 0 }));
-    for (const n of [...TIER_MEMBERS.core, ...TIER_MEMBERS.act, ...TIER_MEMBERS.escape]) h.offer(n);
-    expect(h.injector.surface().live.slice().sort()).toEqual(sorted0(TIER_MEMBERS.core));
-    expect(h.injector.surface().sealed).toContain("bcdp_click");
-    // 逃生舱也不再常驻：它跟着活动闸走。
-    expect(h.injector.surface().sealed).toContain("bcdp_script");
+describe("registeredNames (fixed registration face helper)", () => {
+  it("returns names in insertion order and skips anonymous handles", () => {
+    expect(registeredNames([{ name: "bcdp_help" }, {}, { name: "" }, { name: "bcdp_click" }])).toEqual([
+      "bcdp_help",
+      "bcdp_click",
+    ]);
   });
 
-  it("activity widens the surface; re-sealing narrows it again (dispose, not refuse)", () => {
-    const h = harness(P({ active: false, batchDepth: 0 }));
-    for (const n of [...TIER_MEMBERS.core, ...TIER_MEMBERS.act, ...TIER_MEMBERS.escape]) h.offer(n);
-    h.setPolicy(P({ active: true, batchDepth: 3 }));
-    h.injector.reapply();
-    expect(h.live).toContain("bcdp_click");
-    h.setPolicy(P({ active: false, batchDepth: 0 }));
-    h.injector.reapply();
-    expect(h.live.slice().sort()).toEqual(sorted0(TIER_MEMBERS.core));
-    expect(h.disposals).toContain("bcdp_click");
-  });
-
-  it("reapply is idempotent — no double registration, no orphan disposer", () => {
-    const h = harness(P({ injection: "always" }));
-    h.offer("bcdp_click");
-    h.injector.reapply();
-    h.injector.reapply();
-    expect(h.live.filter((n) => n === "bcdp_click")).toEqual(["bcdp_click"]);
-    expect(h.disposals).toEqual([]);
-  });
-
-  it("a settings flip seals one group live, leaving the others open", () => {
-    const h = harness(P({ active: true, batchDepth: 3 }));
-    for (const n of [...TIER_MEMBERS.core, ...TIER_MEMBERS.act, ...TIER_MEMBERS.power]) h.offer(n);
-    expect(h.live).toContain("bcdp_cdp");
-    h.setPolicy(P({ active: true, batchDepth: 3, toolExtended: false }));
-    h.injector.reapply();
-    // power 被收，act 仍在——开关组互相独立。
-    expect(sorted0(h.live)).toEqual(sorted0([...TIER_MEMBERS.core, ...TIER_MEMBERS.act]));
-  });
-
-  it("the escape switch seals script alone, without touching any other group", () => {
-    const h = harness(P({ active: true, batchDepth: 3 }));
-    for (const n of [...TIER_MEMBERS.core, ...TIER_MEMBERS.escape, ...TIER_MEMBERS.power]) h.offer(n);
-    expect(h.live).toContain("bcdp_script");
-    h.setPolicy(P({ active: true, batchDepth: 3, toolEscape: false }));
-    h.injector.reapply();
-    expect(h.live).not.toContain("bcdp_script");
-    // power 完全不受影响。
-    expect(h.live).toContain("bcdp_cdp");
-  });
-
-  it("an unconfigured judge tier never registers, even at mount in always mode", () => {
-    const h = harness(P({ injection: "always", judgeConfigured: false }));
-    for (const n of TIER_MEMBERS.judge) h.offer(n);
-    expect(h.live).toEqual([]);
-    h.setPolicy(P({ injection: "always", judgeConfigured: true }));
-    h.injector.reapply();
-    expect(h.live.slice().sort()).toEqual(sorted0(TIER_MEMBERS.judge));
-  });
-
-  it("every table entry is reachable under the widest policy", () => {
-    const h = harness(P({ injection: "always" }));
-    for (const n of [...TIER_OF_TOOL.keys()]) h.offer(n);
-    expect(h.injector.surface().sealed).toEqual([]);
-    expect(h.live.length).toBe(TIER_OF_TOOL.size);
+  it("the whole table can be listed once, without duplicates", () => {
+    const names = registeredNames([...TIER_OF_TOOL.keys()].map((name) => ({ name })));
+    expect(names.length).toBe(TIER_OF_TOOL.size);
+    expect(new Set(names).size).toBe(names.length);
   });
 });
 
 describe("progressive batches (act → observe → wait)", () => {
   it("releases the browsing trio in order as activity depth grows", () => {
-    const at = (batchDepth: number) => P({ active: true, batchDepth });
+    const at = (sessionDepth: number) => P({ sessionDepth });
     // depth 0: nothing browsing-related yet.
     expect(toolAllowed("bcdp_click", at(0))).toBe(false);
     // depth 1: act only.
@@ -299,18 +220,18 @@ describe("progressive batches (act → observe → wait)", () => {
   });
 
   it("the batch gate applies to the browsing trio only — power/session/escape are not depth-gated", () => {
-    const shallow = P({ active: true, batchDepth: 1 });
+    const shallow = P({ sessionDepth: 1 });
     expect(toolAllowed("bcdp_status", shallow)).toBe(true);
     // power/session ride the activity gate, not the depth gate.
     expect(toolAllowed("bcdp_download", shallow)).toBe(true);
     expect(toolAllowed("bcdp_login_import", shallow)).toBe(true);
     // escape 同属活动闸批次：活动一到就放行，但不受深度限制。
-    expect(toolAllowed("bcdp_script", P({ active: false, batchDepth: 0 }))).toBe(false);
+    expect(toolAllowed("bcdp_script", P({ sessionDepth: 0 }))).toBe(false);
     expect(toolAllowed("bcdp_script", shallow)).toBe(true);
   });
 
   it("always mode ignores batch depth (historical mount-all semantics)", () => {
-    const p = P({ injection: "always", active: false, batchDepth: 0 });
+    const p = P({ injection: "always", sessionDepth: 0 });
     expect(toolAllowed("bcdp_wait", p)).toBe(true);
   });
 

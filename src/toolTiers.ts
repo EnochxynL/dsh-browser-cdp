@@ -174,18 +174,17 @@ export interface TierPolicy {
   toolEscape: boolean
   toolJudge: boolean
   judgeConfigured: boolean
-  /** 本插件挂载以来是否发生过浏览器活动（bcdp_* 调用）。 */
-  active: boolean
+  /**
+   * **本会话**已解锁的批次数（0–3，按 act → observe → wait 顺序）。
+   * 缺省 = 0（尚未解锁）。会话隔离由 src/toolGate.ts 的 `gateAllows` 负责，
+   * 这里只回答「这个深度下该分级是否放行」。
+   */
+  sessionDepth?: number
   /**
    * 当前激活链路的通道类型（来自 link.kind）。缺省 = 不做 kind 收窄——
    * 既有调用方与测试不受影响；`index.ts` 的 policy 每次重读时传入。
    */
   backendKind?: BackendKind
-  /**
-   * act/observe/wait 已放行的批次数（0–3，按 act → observe → wait 顺序）。
-   * 缺省 = 全部放行：既有调用方与测试不必感知批次（`always` 模式也忽略它）。
-   */
-  batchDepth?: number
 }
 
 /** 某级开关的当前极性；`core` 恒开放。 */
@@ -208,29 +207,32 @@ export const tierOpen = (tier: ToolTier, p: TierPolicy): boolean => {
  * 四条独立闸，任一不过即封印：
  * ① 本级开关（见 tierOpen）；
  * ② 评审级额外要求已配 Key（没 Key 的 `bcdp_jev_*` 只能回「未配置」）；
- * ③ 活动闸：`lazy` 下非 core 级要等活动，`always` 下不设时机闸；
- * ④ 批次闸：只在 act/observe/wait 三批上按 batchDepth 递增放行。
+ * ③ 会话深度闸：`lazy` 下非 core 级要本会话已解锁（`sessionDepth > 0`），
+ *    `always` 下不设时机闸；
+ * ④ 批次闸：只在 act/observe/wait 三批上按 `sessionDepth` 递增放行。
  *
- * depth=0 时连 act 也被封，所以唯一常驻的 `bcdp_help` 必须既置 active 又推进
- * depth，否则 lazy 模式下没有任何解锁路径（决策与收益见
+ * depth=0 时连 act 也被封，所以唯一常驻的 `bcdp_help` 必须推进本会话深度，
+ * 否则 lazy 模式下没有任何解锁路径（决策与收益见
  * `.agents/plans/bcdp-core-narrowing/`）。
  *
- * `escape` 的「不吃③」豁免已移除：现在它与其它非 core 批同样等活动。豁免时期的
- * 理由是「结构化工具没覆盖时手里没逃生手段」，而现在该手段需要先调 `bcdp_status`
+ * `escape` 的「不吃③」豁免已移除：现在它与其它非 core 批同样等解锁。豁免时期的
+ * 理由是「结构化工具没覆盖时手里没逃生手段」，而现在该手段需要先调一次入口工具
  * 才能拿到——代价是 ≈1,620 字符/轮，换为常驻面收窄的主要一块。
+ *
+ * 注意这里**只有分级语义**：「哪个会话解锁到第几批」由 src/toolGate.ts 决定，
+ * 深度由调用方按 agent 求出后传入（缺省 0 = 未解锁）。
  */
 export function tierAllowed(tier: ToolTier, p: TierPolicy): boolean {
   if (tier === 'core') return true
   if (!tierOpen(tier, p)) return false
   if (tier === 'judge' && !p.judgeConfigured) return false
   if (p.injection === 'always') return true
+  const depth = p.sessionDepth ?? 0
+  if (depth <= 0) return false
   if (tier === 'act' || tier === 'observe' || tier === 'wait') {
-    // 活动闸在前、批次闸在后：没有活动时三批全封印，深度缺省值不得绕过活动。
-    if (!p.active) return false
-    const depth = p.batchDepth ?? BATCH_ORDER.length
     return BATCH_ORDER.indexOf(tier) < depth
   }
-  return p.active
+  return true
 }
 
 /**
@@ -248,81 +250,21 @@ export const toolAllowed = (name: string, p: TierPolicy): boolean => {
   return tierAllowed(tier, p)
 }
 
-// ── 注入控制器 ──────────────────────────────────────────────────────────────
+// ── 注册面辅助 ──────────────────────────────────────────────────────────────
 //
-// 与 prime-memory 的工具组封印同式：**封印 = 从模型工具列表消失（反注册），
-// 不是执行期拒绝**。注册面变化即时生效（宿主每轮重新装配工具表），所以设置页
-// 翻开关或一次浏览器活动都能当场扩大/收窄面，无需重启插件。
-//
-// 控制器不认识宿主：`register` 由调用方注入（返回 disposer），策略经 `policy()`
-// 每次重读活引用。这让它能脱离 Cordis 单测。
+// 注册面**固定**：工具在挂载时一次性注册，可见性全部由宿主 `when` 判定
+// （false 时从声明与派发两者移除，逐 agent/step 求值）。所以这里不再有
+// 「反注册控制器」——运行期反注册正是让 `ctx.tools.restrict()` / preset
+// `toolFilter` 的静态名单失效、以及跨会话泄漏的根源（见 src/toolGate.ts）。
 
-/** 一个已定义的工具句柄（`defineTool` 产物）；这里只读它的 `name`。 */
-export interface TierToolLike {
+/** 只读 `name` 的工具句柄（`defineTool` 产物）——测试与自检用。 */
+export interface NamedToolLike {
   name?: unknown
 }
 
-export interface TierInjectorOptions {
-  /** 真正交给宿主的注册调用；返回反注册的 disposer。 */
-  register(tool: TierToolLike): () => void
-  /** 当前策略快照（每次 reapply 重读，绝不缓存）。 */
-  policy(): TierPolicy
-  logger?: { info?: (m: string) => void; warn?: (m: string) => void }
-  /** 日志前缀，默认 `dsh-browser-cdp`。 */
-  label?: string
-}
-
-export interface TierInjector {
-  /** 登记一个工具并按当前策略尝试注册（不允许则挂着，等 reapply）。 */
-  offer(tool: TierToolLike): void
-  /** 策略变了（设置热更 / 活动解锁 / 闲置回收）：补齐该注册的、收回该封印的。幂等。 */
-  reapply(): void
-  /** 当前注入面（测试与 doctor 用）。 */
-  surface(): { live: string[]; sealed: string[] }
-}
-
-export function createTierInjector(o: TierInjectorOptions): TierInjector {
-  const label = o.label ?? 'dsh-browser-cdp'
-  /** 全部已登记工具，插入序。 */
-  const all = new Map<string, TierToolLike>()
-  /** 此刻注册在宿主上的工具 → disposer。 */
-  const live = new Map<string, () => void>()
-  /** 无名字的工具（不该出现，兜底直注不误伤既有行为）。 */
-  let anon = 0
-
-  const reapply = (): void => {
-    const p = o.policy()
-    const added: string[] = []
-    const removed: string[] = []
-    for (const [name, tool] of all) {
-      const allowed = toolAllowed(name, p)
-      if (allowed && !live.has(name)) {
-        live.set(name, o.register(tool))
-        added.push(name)
-      } else if (!allowed && live.has(name)) {
-        live.get(name)?.()
-        live.delete(name)
-        removed.push(name)
-      }
-    }
-    if (added.length > 0) o.logger?.info?.(`${label}: 工具注入 +${added.length} (${added.join(' ')})`)
-    if (removed.length > 0) o.logger?.warn?.(`${label}: 工具封印 -${removed.length} (${removed.join(' ')})`)
-  }
-
-  return {
-    offer(tool) {
-      const name = typeof tool?.name === 'string' ? tool.name : ''
-      if (name === '') {
-        anon += 1
-        live.set(`#anon${anon}`, o.register(tool))
-        return
-      }
-      all.set(name, tool)
-      reapply()
-    },
-    reapply,
-    surface() {
-      return { live: [...live.keys()], sealed: [...all.keys()].filter((n) => !live.has(n)) }
-    },
-  }
+/** 取出一组工具句柄的名字（插入序，无名字项跳过）。注入面自检 / 测试用。 */
+export const registeredNames = (tools: readonly NamedToolLike[]): string[] => {
+  const out: string[] = []
+  for (const t of tools) if (typeof t?.name === 'string' && t.name !== '') out.push(t.name)
+  return out
 }

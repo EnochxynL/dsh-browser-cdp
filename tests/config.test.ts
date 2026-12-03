@@ -37,7 +37,7 @@ describe("dual capture config", () => {
       allowProbeColdStart: false,
       cliFramePollEnabled: true,
       // 工具分级注入默认：lazy + 三级全开放（core 级不可封印）。
-      toolInjection: "lazy", toolBrowse: true, toolExtended: true, toolEscape: true, toolJudge: true, sessionScopedPulse: true,
+      toolInjection: "lazy", toolBrowse: true, toolExtended: true, toolEscape: true, toolJudge: true, subagentAllow: [], sessionScopedPulse: true,
       // 阶段 10 judge defaults. layaUrl defaults to the REAL sidecar port:/n      // 7789 (JevLoop’s value) is a different tool and yields a confusing
       // connection error that reads like "laya is down".
       jevUrl: "", jevKey: "", jevModel: "jev",
@@ -62,7 +62,7 @@ describe("dual capture config", () => {
       allowProbeColdStart: false,
       cliFramePollEnabled: true,
       // 工具分级注入默认：lazy + 三级全开放（core 级不可封印）。
-      toolInjection: "lazy", toolBrowse: true, toolExtended: true, toolEscape: true, toolJudge: true, sessionScopedPulse: true,
+      toolInjection: "lazy", toolBrowse: true, toolExtended: true, toolEscape: true, toolJudge: true, subagentAllow: [], sessionScopedPulse: true,
       // 阶段 10 judge defaults. layaUrl defaults to the REAL sidecar port:/n      // 7789 (JevLoop’s value) is a different tool and yields a confusing
       // connection error that reads like "laya is down".
       jevUrl: "", jevKey: "", jevModel: "jev",

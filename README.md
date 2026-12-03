@@ -311,16 +311,19 @@ wait / space / escape 三族已按 `op` 合并，旧工具名**移除**（不保
 设置项在插件设置页**最上方**的「工具封印」分块（全部 volatile，翻完当场生效，不重启插件）——一个开关管一组批次，形状照 dsh-prime-memory 的「工具封印」：
 
 - **`toolInjection`** `lazy`（**默认**：只常驻 `bcdp_help`——它是唯一的解锁入口兼运行态查询，其余首次 `bcdp_*` 调用后按开关注入）/ `always`（挂载即全量，历史行为）。
-- **`toolBrowse`**（act + observe + wait = 19）/ **`toolExtended`**（power + session = 8）/ **`toolEscape`**（script = 1）/ **`toolJudge`**（5）：开 = 开放注册，关 = 该批从模型工具列表移除。四组各自独立，封一组不波及别组；`core` 级不给开关（封了就没了活动入口）。
+- **`toolBrowse`**（act + observe + wait = 19）/ **`toolExtended`**（power + session = 8）/ **`toolEscape`**（script = 1）/ **`toolJudge`**（5）：开 = 该批可被放行，关 = 该批从模型工具列表移除。四组各自独立，封一组不波及别组；`core` 级不给开关（封了就没了活动入口）。
+- **`subagentAllow`**（**默认空**）：子代理（`delegationDepth > 0`）能看见哪些 bcdp_* 工具。空 = **一个都不注入**，连入口工具 `bcdp_help` 也不给——入口是「把 37 个工具拖回上下文」的开关，子代理持开关等于默认拒绝形同虚设。写工具名（`bcdp_page_info`）或面名（`browser`）即按该名单放行（仍受上面四个开关与通道闸约束）。
 
 **1.7.0 起 `escape` 不再吃活动闸的例外**：`bcdp_script` 仍是唯一能在一次调用里干完任意多步任务的入口（`page` / `browser` / `taskSpaces` / `fetch` / `cdp` 全预置），但它不再常驻——先调一次常驻的 `bcdp_help` 即可拿到它。豁免的代价是它单独占 ≈1,700 字符/轮（比收窄后的整个常驻面还大三轮），而 lazy 会话里模型本来就要先调 `help`。如果你需要「冷启动直接写脚本」的旧行为，设 `toolInjection = always`（或留在 1.6.x）。
 
 行为要点：
 
-- **封印 = 反注册**（工具从模型的工具列表里消失），不是执行期拒绝。解锁信号挂在 `bcdp_*` 调用的公共出口上，工具体不知道分级存在；`bcdp_help` / `bcdp_status` / `bcdp_doctor` 自身也算活动信号（读了指南就得有工具可用）——但冷启动下只有 `bcdp_help` 在场，所以它是唯一入口。
-- **闲置自动收回**：`lazy` + `idleTimeoutMin > 0` 时，空闲回收把后台浏览器停掉的同一刻收回扩展面；下次活动重新铺开。`always` 模式不受影响。
+- **注册面固定，可见性用宿主的 `when` 判定**（`src/toolGate.ts`）。37 个工具在挂载时一次性注册，宿主的 `ToolRegistrationOptions.when` 逐 agent、逐 step 决定「这一步看不看得见」——false 时**声明与派发同时移除**，所以 schema 成本仍然是 0（工具不进模型工具表）。这么改修掉了「封印 = 反注册」的两个硬伤：① 反注册会让 `ctx.tools.restrict()` / preset `toolFilter` 的静态名单失效（未知名抛错）；② 反注册没法表达「只对某个会话可见」。
+- **`lazy` 的解锁状态按会话**：`Map<sessionId,{depth,lastAt}>`。A 会话调一次 `bcdp_help` 只把 A 推到深度 1，B 仍然只看得到 `bcdp_help`；没有 sessionId 的调用（全局 / 后台）**不解锁任何人**。判定只读本会话，绝不跨会话取最大。
+- **子代理默认零注入**：`delegationDepth > 0` 的 agent 只有在 `subagentAllow` 命中时才看得见工具，默认连 `bcdp_help` 都没有（见上面的设置项）。
+- **闲置自动收回**：`lazy` + `idleTimeoutMin > 0` 时，空闲回收按 `lastAt` **逐会话**清掉解锁；下次活动重新铺开。`always` 模式不受影响。
 - `legacyEgoToolNames` 的 `ego_*` 别名跟随其 `bcdp_*` 本体的级别。
-- 当前注入面写在 `bcdp_doctor` 报告首行（例：`tool injection: mode=lazy browse=open extended=open escape=open judge=open judgeKey=none active=yes → live 28 / sealed 6`，即一次 `bcdp_status` + 一次 `doctor` 之后的面），不用猜。注意 `doctor` 本身已属 act 批，要先调 `bcdp_help` 才能拿到它；冷启动时模型面上只有 `bcdp_help` 一个；调一次后它自己报 `live=24 sealed=11`（**调用后**的口径，不是调用前的 1）。
+- 当前注入面与会话解锁状态写在 `bcdp_doctor` 报告（`tool gate: mode=when sessions=2 depth=1a2b3c4d=2 subagent=off` 一行说明谁是会话、各自解锁到第几批；宿主没有 `when` 能力时显示 `mode=legacy` 并打一条 warn，绝不静默）。注入面本身也在报告里（例：`tool injection: mode=lazy browse=open extended=open escape=open judge=open judgeKey=none active=yes → live 28 / sealed 6`，即一次 `bcdp_status` + 一次 `doctor` 之后的面），不用猜。注意 `doctor` 本身已属 act 批，要先调 `bcdp_help` 才能拿到它；冷启动时模型面上只有 `bcdp_help` 一个；调一次后它自己报 `live=24 sealed=11`（**调用后**的口径，不是调用前的 1）。
 - 默认档下不碰浏览器的会话只有 **1** 个工具在场（`bcdp_help` = 504 字符 ≈145 tok，较 1.5.0 的 4,978 字符 **−89.9%**、相对当前全量 25,933 字符 **−98.1%**）；它是解锁入口，调用即按批次铺开其余工具。要回到历史行为把 `toolInjection` 改成 `always`（35 件全在场需再配一个评审 Key）。
 - **各档实测注入面**（挂载级口径，1.10.0；序列化工具的 `name + description + parameters` 求和，token 按 3.48 字符/token 折算）：默认 **1 个 / 504 字符 ≈145 tok** → 首次活动（act 批 + power + session + escape）24 个 / 17,336 ≈4,982 tok → 第 2 波（+observe）与第 3 波（+wait）后 30 个 / 22,590 ≈6,491 tok → 全量（always + 评审 Key）35 个 / 25,933 ≈7,452 tok。这些数字由 `tests/tier-mount.test.ts` 的度量用例当场打印，不靠估算。
 - 五个字段都带 schema `.default()`：volatile 字段的表单描述符直接拿 schema 默认值，不写默认会出现「面板显示 A、运行时用 B」。

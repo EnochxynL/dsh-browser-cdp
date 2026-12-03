@@ -321,7 +321,9 @@ export interface ResolvedConfig {
   toolEscape: boolean
   /** 评审级开关；开 + 配了 JEV/Laya Key 才会真的注入。 */
   toolJudge: boolean
-  /** 按会话隔离解锁触发：true = 每个会话各自推进批次深度；false = 进程级共享。 */
+  /** 子代理可见的工具白名单（工具名或面名 `browser`）；空 = 子代理零工具。 */
+  subagentAllow: string[]
+  /** @deprecated lazy 恒按会话；仅老宿主（无 `when`）退化为实例级时仍有意义。 */
   sessionScopedPulse: boolean
   chromeArgs: string
   /** Managed-browser HTTP proxy (bridged to EGO_LINUX_PROXY); '' = direct. */
