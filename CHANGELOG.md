@@ -1,3 +1,19 @@
+## 1.23.0 (2026-12-03)
+
+**工具面隔离重做：子代理零注入 + lazy 真正按会话（宿主 `when` 基座）。**
+
+上一版（1.22.x 的 entryGate 线）被归档，本版按 `.agents/plans/bcdp-per-session-tool-gate/` 重做，四条根因一次修完：
+
+- **R1 子代理零注入**：`delegationDepth > 0` 的 agent 不再看到任何 `bcdp_*`，**入口工具 `bcdp_help` 也不注入**（入口就是把 37 个工具拖回上下文的开关）。要放行就配新字段 `subagentAllow`（工具名或面名 `browser`，默认空）。
+- **R2 lazy 按会话**：解锁状态从进程级布尔（`browserActive` / `browseBatchDepth` / 全局 `maxSessionDepth`）换成 `Map<sessionId,{depth,lastAt}>`。A 会话解锁不再漏给 B；没有 sessionId 的调用不解锁任何人；idle 回收逐会话清理。
+- **R3 注册面固定**：删除 `createTierInjector`（反注册控制器）。37 个工具一次性注册，可见性全部交给宿主的 `ToolRegistrationOptions.when`（false 时声明与派发**同时**移除，schema 成本仍为 0）。于是 `ctx.tools.restrict()` / preset `toolFilter` 的静态名单重新有效，pulse 前后 `register` 调用次数恒定（测试钉死）。
+- **R4 HTTP 面解耦**：`ctx.inject(['webServer'], …)` 提到 `apply()` 前段，工具面装配整段 `try/catch`。门控/工具面任何一步失败都只降级 + warn，**绝不阻断** `/api/bcdp/*`、`/bcdp/api/*` 与 spaces 路由——这正是 Electron 渲染端拿到 404（面板空白、设置页读不到）的成因。
+- **R5 老宿主显式退化**：`hostSupportsWhen` 判不出时注册不带 `when`、打一条 warn，`bcdp_doctor` 显示 `mode=legacy`，不静默。
+
+判定收在新的纯函数模块 `src/toolGate.ts`（同步、无 IO、异常一律 fail-open），`src/toolTiers.ts` 只保留分级语义（`active`/`batchDepth` → `sessionDepth`）。设置项 `sessionScopedPulse` 标 deprecated（lazy 恒按会话）。`bcdp_doctor` 新增 `tool gate: mode=… sessions=… depth=… subagent=…` 一行。
+
+门禁：`npm run typecheck` 绿；`npx vitest run` 157 文件通过 / 7 skipped；`npm run build` 绿。新增 `tests/tool-gate.test.ts`（纯函数 30 条）、`tests/tool-gate-host.test.ts`（注册面固定 / 双 agent 隔离 / 老宿主退化）、`tests/http-surface.test.ts`（门控抛错下路由仍注册）。
+
 ## 1.22.11 (2026-12-03)
 
 **恢复本地无头启动接线 + fetch client 请求时指定有头/无头（均升为三态），仍不含 entryGate。**
