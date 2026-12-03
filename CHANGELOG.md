@@ -1,3 +1,14 @@
+## 1.25.0-rc.1 (2026-12-03)
+
+**`bcdp_doctor` 报告 obscura 字体解析值 + 一条命令的 CJK 验收脚本。**
+
+字段是 volatile，"我配了但没生效"是这类插件最贵的支持成本——doctor 现在印**解析后的结果**，而不是配置里的字符串：
+
+- doctor 新增一行 `obscura fonts: …`，四态：`C:/Windows/Fonts (auto)` / `off` / `unresolved (auto: …)` / `… (from obscuraArgs)`。`auto` 未命中时明确说没解析到，不假装已生效。
+- `scripts/cjk-font-acceptance.mjs`：起托管 serve、同一 data: URL 页截两次（无字体 / 带字体），按 PNG 字节数断言（阈值 25,000 B）。本机 11,017 → 34,384 B，exit 0。
+- 测试：`tests/doctor-obscura-fonts.test.ts`。
+- 门禁：typecheck 绿；全量 vitest 绿；build 绿且 `grep -rl 'obscura fonts' lib/` 有命中（字符串落在带 hash 的 chunk，不在 `lib/index.js`）。
+
 ## 1.24.0 (2026-12-03)
 
 **1.24.0 正式版：与 `1.24.0-rc.1` 同码，仅版本号。**
