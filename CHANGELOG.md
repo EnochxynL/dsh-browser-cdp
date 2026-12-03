@@ -1,3 +1,13 @@
+## 1.26.0-rc.1 (2026-12-03)
+
+**通道阶梯唯一真源：`docs/channel-ladder.md` + `src/channel-ladder.ts` + doctor legend。**
+
+- 五档（obscura → 本地无头 → 有头 → ego → tabbit）、五条短路判定、"有头 cookie 注入无头"红线，全部收进 `docs/channel-ladder.md`，README 与 `docs/obscura.md` 引用它而不是各写一份。
+- 两处最容易写错的前提：只有 `*_browser` 类引擎在阶梯里——`google` 是简单 client（API/直接 HTTP），没有档位也没有 fallback；`google_browser` 跳过档 2（无头 11/11 命中 /sorry/、有头 6/6 过）。
+- `src/channel-ladder.ts` 把同一套语义落成代码（`engineClass` / `tierPlan` / `describe` + 常量），`bcdp_doctor` 输出一行 legend，产品内即可回答"google 为什么没有 fallback"。
+- 文档同步：`docs/obscura.md` 能力/配置表补 `obscuraFontDir` 与 "`--font-dir` 只在 serve 子命令"。
+- 门禁：typecheck 绿；全量 vitest 绿（含 `tests/channel-ladder.test.ts`）；build 绿且 `lib/` 含 legend 字符串。
+
 ## 1.25.0 (2026-12-03)
 
 **1.25.0 正式版：与 `1.25.0-rc.1` 同码，仅版本号。**
