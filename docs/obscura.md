@@ -79,5 +79,11 @@
 - `bcdp_doctor`：obscura 身份行（`product` / `pid` / 端点 / `servePath` / `storageDir`），
   可与 lightpanda / ego-LITE / ego app 区分开。
 - `bcdp_status`：`backend: 'obscura'`，`raw` 里带 target 清单。
+- **截图中文是豆腐？** 先看 `bcdp_doctor` 的 `obscura fonts:` 行：
+  `(auto)` 后面应列出实际字体目录；`off` / `unresolved` / `(from obscuraArgs)`
+  分别表示关掉了、平台没找到字体目录、用户自己在 `obscuraArgs` 里钉了 `--font-dir`。
+  改完配置必须**冷启**（detach/重连触发新 serve），volatile 字段不热生效。
+  一条命令自证：`node scripts/cjk-font-acceptance.mjs`（无字体/带字体两臂对照，
+  断言 PNG ≥ 25 KB；本机基线 11,017 B → 34,384 B）。
 - 起不来：先手动跑一次 `obscura serve --help`，确认二进制在此机器上能执行；
   再看 `bcdp_doctor` 报的 `servePath` 是不是你要的那个。
