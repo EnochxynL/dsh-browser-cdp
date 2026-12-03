@@ -206,7 +206,8 @@ describe("tabbit output contract conformance", () => {
   const FAILURE_KEYS = ["code", "retry", "actionSent", "hint"];
   const DECLARED: Record<string, string[]> = {
     // 1.15.0: `overlay`（页面/面板覆盖层的行为提示）随 status 返回一次。
-    bcdp_status: ["ok", "available", "path", "exitCode", "backend", "raw", "backendKind", "toolFace", "guidance", "overlay", "facades", "error", ...FAILURE_KEYS],
+    // 1.27.1: `fonts`（与 doctor 同一条 `obscura fonts:` 行，见 obscuraFontLine）。
+    bcdp_status: ["ok", "available", "path", "exitCode", "backend", "raw", "backendKind", "toolFace", "guidance", "overlay", "fonts", "facades", "error", ...FAILURE_KEYS],
     bcdp_script: ["ok", "stdout", "stderr", "output", "result", "durationMs", "timedOut", "error", "backend", "resultTruncated", "hint", ...FAILURE_KEYS],
   };
 
@@ -395,10 +396,12 @@ describe("bcdp_help / bcdp_doctor reachability on tabbit", () => {
 });
 
 describe("bcdp_status reports the channel and the injection face", () => {
-  it("carries backendKind, toolFace and the sealed-tool guidance on tabbit", async () => {
+  it("carries backendKind, toolFace, the resolved fonts line and the sealed-tool guidance on tabbit", async () => {
     const { run } = mountTabbit();
     const { value } = await run("bcdp_status", {});
     expect(value).toMatchObject({ backendKind: "tabbit-cli" });
+    // 1.27.1: status 与 doctor 同口径——都是 obscuraFontLine 的输出，不是第二份拼装。
+    expect(String(value.fonts)).toContain("obscura fonts:");
     expect(typeof value.toolFace.live).toBe("number");
     expect(typeof value.toolFace.sealed).toBe("number");
     // 工具「不在列表」时唯一的解释渠道：说明哪些被 kind 收窄了、怎么兜底。
@@ -416,6 +419,8 @@ describe("bcdp_status reports the channel and the injection face", () => {
     expect(cached.calls.some((c) => c.argv.includes("diagnose"))).toBe(false);
     expect(first.value).toMatchObject({ cached: true, available: true });
     expect(String(first.value.raw)).toContain("ready");
+    // 字体行必须也走缓存快路径：它不 spawn，只读配置 + 几个 existsSync。
+    expect(String(first.value.fonts)).toContain("obscura fonts:");
 
     // 显式刷新才回到真机探测：tabbit 通道的就绪由 diagnose 回答，而不是 ego facade。
     const fresh = mountTabbit();

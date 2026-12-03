@@ -78,8 +78,8 @@
 
 - `bcdp_doctor`：obscura 身份行（`product` / `pid` / 端点 / `servePath` / `storageDir`），
   可与 lightpanda / ego-LITE / ego app 区分开。
-- `bcdp_status`：`backend: 'obscura'`，`raw` 里带 target 清单。
-- **截图中文是豆腐？** 先看 `bcdp_doctor` 的 `obscura fonts:` 行：
+- `bcdp_status`：`backend: 'obscura'`，`raw` 里带 target 清单，`fonts` 字段是解析后的字体目录（与 `bcdp_doctor` 同一条 `obscura fonts:` 行）。
+- **截图中文是豆腐？** 先看 `bcdp_doctor` / `bcdp_status` 的 `obscura fonts:` 行：
   `(auto)` 后面应列出实际字体目录；`off` / `unresolved` / `(from obscuraArgs)`
   分别表示关掉了、平台没找到字体目录、用户自己在 `obscuraArgs` 里钉了 `--font-dir`。
   改完配置必须**冷启**（detach/重连触发新 serve），volatile 字段不热生效。

@@ -952,11 +952,23 @@ export async function egressDoctorLines(
  * "your obscuraArgs won") makes "did it actually take?" answerable without reading
  * source or re-deriving the platform table in your head.
  */
+export function obscuraFontLine(
+  cfg: { obscuraFontDir?: string; obscuraArgs?: string },
+  probe: FontProbe = { platform: process.platform, env: process.env, exists: existsSync },
+): string {
+  return describeObscuraFonts(resolveObscuraFontPlan(cfg.obscuraFontDir, probe, cfg.obscuraArgs))
+}
+/**
+ * The doctor's version of the same line (array-shaped, because doctor lines are
+ * a flat list). ONE formatter serves both surfaces: 1.25.0 fixed the wording
+ * once ("resolved value, not the configured string"), and a status that answers
+ * with a different sentence would be a brand-new support question.
+ */
 export function obscuraFontDoctorLines(
   cfg: { obscuraFontDir?: string; obscuraArgs?: string },
   probe: FontProbe = { platform: process.platform, env: process.env, exists: existsSync },
 ): string[] {
-  return [describeObscuraFonts(resolveObscuraFontPlan(cfg.obscuraFontDir, probe, cfg.obscuraArgs))]
+  return [obscuraFontLine(cfg, probe)]
 }
 /**
  * 实例池逐槽状态：**含没在跑的槽**（doctor 要的恰恰是"为什么它没跑/为什么还开着"）。
@@ -4936,6 +4948,12 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
             // Cache fast path: this answer cost no spawn. The verdict itself rides
             // in `raw` so the always-resident tool adds ONE property, not three.
             cached: { type: 'boolean' },
+            /**
+             * R3 — the SAME `obscura fonts:` line the doctor prints (one
+             * formatter: obscuraFontLine). "I set obscuraFontDir and nothing
+             * changed" is asked at status first, so it must not cost a doctor run.
+             */
+            fonts: { type: 'string' },
             facades: {
               type: 'object',
               additionalProperties: false,
@@ -4966,6 +4984,10 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
         // makes pollerObserves resolve to dsh-agent-<sid8> immediately.
         cfg.spaceTracker.setCurrentSession(callingSessionId(exec), resolveEffectiveLink(cfg.links, cfg.activeTargetId)?.link.id ?? '')
         const wantsRefresh = args.refresh === true
+        // Resolved font value, same formatter as the doctor. Cheap (a couple of
+        // existsSync hits), so the cache fast path carries it too instead of
+        // costing a probe.
+        const fontsLine = obscuraFontLine(cfg)
         // Cache fast path. This tool is the always-resident, cheap entry point,
         // so it must not spawn a probe on every call: one live pass costs a
         // subprocess (~300 ms on the CDP/harness route, up to 20 s on tabbit's
@@ -4999,6 +5021,7 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
                 : `${cachedAttach.status}: ${cachedAttach.code}: ${cachedAttach.message}`,
             backendKind: kind,
             toolFace: { live: face.live.length, sealed: face.sealed.length },
+            fonts: fontsLine,
             overlay: OVERLAY_GUIDANCE,
             ...(kind === 'tabbit-cli' ? { guidance: TABBIT_SEALED_GUIDANCE } : {}),
           }
@@ -5026,6 +5049,7 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
           const faceFields = {
             backendKind: kind,
             toolFace: { live: face.live.length, sealed: face.sealed.length },
+            fonts: fontsLine,
             overlay: OVERLAY_GUIDANCE,
             ...(kind === 'tabbit-cli' ? { guidance: TABBIT_SEALED_GUIDANCE } : {}),
           }
