@@ -1,3 +1,14 @@
+## 1.24.0 (2026-12-03)
+
+**1.24.0 正式版：与 `1.24.0-rc.1` 同码，仅版本号。**
+
+rc.1 门禁与验收全过，本版无代码改动（`package.json` / `dsh-plugin.json` / `src/client/build.ts` / `lib/` / `CHANGELOG.md` 之外的 diff 为空）。
+
+人验收（rc.1 上执行）：
+1. 冷启 obscura 行后截中文页，肉眼不再是豆腐；`scripts/cjk-font-acceptance.mjs` 字节断言成立（11,017 → 34,384 B）。
+2. 同一页在 1.23.0 上仍是豆腐——修复可被二分定位。
+3. `obscuraFontDir: 'off'` + 冷启 → 恢复豆腐（开关真的可关）。
+
 ## 1.24.0-rc.1 (2026-12-03)
 
 **obscura 截图中文豆腐修复：默认注入系统字体目录（`obscuraFontDir`）。**
