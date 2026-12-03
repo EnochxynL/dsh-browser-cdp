@@ -100,6 +100,7 @@ import { listDomains } from './cookie-vault.ts'
 import { peekProxyProbeCache, proxySchemeOf } from './proxy-group.ts'
 import { runProxyOp } from './proxy-tool.ts'
 import { runVaultOp } from './vault-tool.ts'
+import { describeObscuraFonts, resolveObscuraFontPlan, type FontProbe } from './fonts.ts'
 import { setObscuraExecutor } from './runtime/obscura-runtime.ts'
 import { disposeObscuraSession, executeObscuraTool, obscuraSessionFor } from './obscura/tools.ts'
 import { createReceiptLedger, describeReceipts, chooseTabbitWindow, TABBIT_RECEIPT_QUOTA, TABBIT_RECYCLE_AT } from './cdp/tabbit-receipts.ts'
@@ -940,6 +941,21 @@ export async function egressDoctorLines(
     describeBrowserProxy(cfg, env),
     svc ? await describeQuickSearchPool(svc) : 'quick-search slots: (browser-quick-search service not provided on this host)',
   ]
+}
+/**
+ * R3 — the resolved obscura font value, in the doctor.
+ *
+ * The failure this line exists for: the user sets `obscuraFontDir`, forgets that
+ * these fields are volatile (no cold start = no new serve), and concludes the flag
+ * does nothing. Reporting the RESOLVED value (dirs vs off vs unresolved vs
+ * "your obscuraArgs won") makes "did it actually take?" answerable without reading
+ * source or re-deriving the platform table in your head.
+ */
+export function obscuraFontDoctorLines(
+  cfg: { obscuraFontDir?: string; obscuraArgs?: string },
+  probe: FontProbe = { platform: process.platform, env: process.env, exists: existsSync },
+): string[] {
+  return [describeObscuraFonts(resolveObscuraFontPlan(cfg.obscuraFontDir, probe, cfg.obscuraArgs))]
 }
 /**
  * 实例池逐槽状态：**含没在跑的槽**（doctor 要的恰恰是"为什么它没跑/为什么还开着"）。
@@ -6678,6 +6694,9 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
         // effective value WITH its source, then the pool slot by slot.
         lines.push(describeBrowserProxy(cfg))
         lines.push(...await egressDoctorLines(cfg, ctx))
+        // R3 — the resolved font dirs, so "did my setting take?" is answerable from the
+        // doctor instead of from source. Volatile field: no cold start = no new serve.
+        lines.push(...obscuraFontDoctorLines(cfg))
         // state dir + runtime state
         const isWin = process.platform === 'win32'
         const e = process.env
