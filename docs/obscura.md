@@ -58,8 +58,14 @@
 | `storageDir` | cookie 落盘目录。留空 = `~/.dsh/cache/dsh-browser-cdp/obscura-profile`。 |
 | `stealth` | 默认开：一致化指纹 + TLS impersonation + tracker 拦截。关掉会显著提高国内引擎风控命中率。 |
 | `obscuraArgs` | 顶层配置，追加到 `obscura serve` argv。**托管 flag 不可覆盖**：`--host` / `--port` / `--address` / `--workers` / `--ready-file` 会被连同取值一起剔除。 |
+| `obscuraFontDir` | 1.24.0 起：`--font-dir` 的来源。`auto`（默认）= 按平台探测存在的系统字体目录，全量传入（Windows `C:/Windows/Fonts`；macOS 系统/本地/用户三处；Linux 系统/local/XDG/\~/.fonts）；`off` 或清空 = 不传（即 1.23.x 行为，截图中文为豆腐）；绝对路径 = 原样传入。`obscuraArgs` 里自带 `--font-dir` 时**用户赢**，插件不重复注入。 |
 
-托管侧固定：`--workers 1`（单例语义）、`--allow-private-network`、`--storage-dir`、`--ready-file <系统临时目录的原生路径>`。
+托管侧固定：`--workers 1`（单例语义）、`--allow-private-network`、`--storage-dir`、`--ready-file <系统临时目录的原生路径>`，
+以及 1.24.0 起的 `--font-dir <每个系统字体目录>`（`obscuraFontDir` 可关/可覆盖）。
+
+> 字体这一档是 **render 层**开关：根命令 `obscura --help` 不列 `--font-dir`，`obscura serve --help` 才列
+> ——早前"CLI 没有任何字体开关"的结论就是只看了根命令（findings A2）。只认 TTF/TTC/OTF/OTC（woff2 无效），
+> 且只有 render-enabled 构建生效；macOS/Linux 未装 CJK 字体包时注入后仍为豆腐。
 
 ## 与 union-search 的联动
 

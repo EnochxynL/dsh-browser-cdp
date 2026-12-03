@@ -101,6 +101,7 @@ import { peekProxyProbeCache, proxySchemeOf } from './proxy-group.ts'
 import { runProxyOp } from './proxy-tool.ts'
 import { runVaultOp } from './vault-tool.ts'
 import { describeObscuraFonts, resolveObscuraFontPlan, type FontProbe } from './fonts.ts'
+import { describeChannelLadderLegend } from './channel-ladder.ts'
 import { setObscuraExecutor } from './runtime/obscura-runtime.ts'
 import { disposeObscuraSession, executeObscuraTool, obscuraSessionFor } from './obscura/tools.ts'
 import { createReceiptLedger, describeReceipts, chooseTabbitWindow, TABBIT_RECEIPT_QUOTA, TABBIT_RECYCLE_AT } from './cdp/tabbit-receipts.ts'
@@ -6697,6 +6698,9 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
         // R3 — the resolved font dirs, so "did my setting take?" is answerable from the
         // doctor instead of from source. Volatile field: no cold start = no new serve.
         lines.push(...obscuraFontDoctorLines(cfg))
+        // task_3d — the ladder legend is where "API engine ≠ browser tier" is stated
+        // in-product, so nobody hunts for a fallback `google` never had.
+        lines.push(describeChannelLadderLegend())
         // state dir + runtime state
         const isWin = process.platform === 'win32'
         const e = process.env

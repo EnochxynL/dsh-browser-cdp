@@ -250,7 +250,9 @@ dshx list                                                # 应显示：[on] dsh-
 - **无窗口 = 无人兜底**：验证码无法人工解决；上传/下载/原生对话框/拖拽/原始 CDP 透传这五类工具在激活 obscura 时被封印并返回明确错误，**绝不回退到 ego 路径**。
 - **cookie 只在 serve 进程重启后**从 `--storage-dir` 恢复，同进程内换连接不共享；观察窗是 activity-driven（页面静止时几乎不出帧，不是卡死）。
 
-完整说明（探测顺序 / 能力矩阵 / `obscuraArgs` / 排查）见 [`docs/obscura.md`](docs/obscura.md)。
+- **中文截图不再豆腐（1.24.0）**：obscura 自带渲染栈且字体目录默认是空的——同一页 DOM 文本逐字正常，截图却是豆腐块（实测 11,017 B vs 带 `--font-dir` 34,384 B）。插件现在按平台探测系统字体目录并**默认注入** `--font-dir`（`obscuraFontDir: 'auto'`），启动耗时无变化（167 ms → 132/174 ms）；`off` 可关、绝对路径可覆盖、`obscuraArgs` 里自带的 `--font-dir` 优先。前置：macOS/Linux 需装 CJK 字体包，且只对 render-enabled 构建生效。
+
+选择通道（obscura / 无头 / 有头 / ego / tabbit）的**唯一真源**是 [`docs/channel-ladder.md`](docs/channel-ladder.md)：五档 + 五条短路 + `google_browser` 跳无头的实测依据。完整说明（探测顺序 / 能力矩阵 / `obscuraArgs` / 排查）见 [`docs/obscura.md`](docs/obscura.md)。
 
 ## 工具清单（35 个，前缀 `bcdp_`，完整索引见 `bcdp_help`）
 
