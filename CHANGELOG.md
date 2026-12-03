@@ -1,3 +1,12 @@
+## 1.25.0 (2026-12-03)
+
+**1.25.0 正式版：与 `1.25.0-rc.1` 同码，仅版本号。**
+
+人验收（rc.1 上执行）：
+1. 改 `obscuraFontDir` 不冷启 → doctor 值不热变（与 `volatile()` 语义一致）。
+2. 冷启后 doctor 值随之变化。
+3. `obscuraArgs` 自带 `--font-dir` 时 doctor 标 `(from obscuraArgs)`，且启动器不再重复注入。
+
 ## 1.25.0-rc.1 (2026-12-03)
 
 **`bcdp_doctor` 报告 obscura 字体解析值 + 一条命令的 CJK 验收脚本。**
