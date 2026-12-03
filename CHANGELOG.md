@@ -1,3 +1,13 @@
+## 1.27.0-rc.1 (2026-12-03)
+
+**上游字体回退 PR 素材包（挂起，不投递）+ 豆腐排查口径。**
+
+本地默认注入已解决用户侧，故按 spec R4 的裁决**暂不投递上游**，只把素材备齐（满足两条门槛才动）：
+
+- `docs/upstream/obscura-font-fallback.md`：目标文件行号（inline.rs 243/254/367）、建议改法（复用 vendored cosmic-text 的 fallback 枚举）、两条 open issue（#606 / #1606）、11 KB → 34 KB 实测、可复现命令、草案标题与正文、投递判据。
+- `docs/obscura.md` 补"截图中文是豆腐"的定位路径：先看 doctor 的 `obscura fonts:` 行（auto/off/unresolved/from obscuraArgs），改配置需冷启，`node scripts/cjk-font-acceptance.mjs` 一条命令自证。
+- 无行为变化；本版不投递任何上游 PR。
+
 ## 1.26.0 (2026-12-03)
 
 **1.26.0 正式版：与 `1.26.0-rc.1` 同码，仅版本号。**
