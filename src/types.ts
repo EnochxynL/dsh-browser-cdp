@@ -393,6 +393,11 @@ export interface ResolvedConfig {
   lightpandaArgs: string
   /** Obscura backend — extra `obscura serve` args (managed flags filtered by the launcher). */
   obscuraArgs: string
+  /**
+   * Obscura backend — font dirs for the managed serve ('auto' = platform system dirs,
+   * 'off'/'', or an explicit dir). Fixes CJK tofu in screenshots; see src/fonts.ts.
+   */
+  obscuraFontDir: string
   // ── 阶段 10: JEV/Laya judge (see design-jev-pipeline.md) ────────────────
   //
   // These are first-class config, not "integration prerequisites in a footnote".

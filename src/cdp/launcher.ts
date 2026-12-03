@@ -23,6 +23,7 @@ import { createServer } from 'node:net'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { obscuraFontArgv, resolveObscuraFontPlan, type FontProbe } from '../fonts.ts'
 
 // ── injectable IO ───────────────────────────────────────────────────────────
 
@@ -437,6 +438,14 @@ export function buildObscuraServeArgs(options: {
   storageDir: string
   readyFile?: string
   extra?: string
+  /**
+   * `obscuraFontDir` knob: 'auto' (default) = platform system font dirs, 'off' / ''
+   * = none, anything else = that directory verbatim. A `--font-dir` inside `extra`
+   * always wins (user pinned it) — see src/fonts.ts for the measurements.
+   */
+  fontDir?: string
+  /** Test seam for 'auto' resolution (platform / env / fs). */
+  fontProbe?: FontProbe
 }): string[] {
   const userArgs: string[] = []
   let skipNext = false
@@ -463,6 +472,14 @@ export function buildObscuraServeArgs(options: {
     ...(options.stealth === false ? [] : ['--stealth']),
     '--storage-dir', options.storageDir,
     ...(options.readyFile === undefined || options.readyFile === '' ? [] : ['--ready-file', options.readyFile]),
+    // Font dirs go BETWEEN the managed flags and the user's args (R2). 'auto' costs no
+    // measurable startup (167 ms → 132/174 ms); a user-pinned --font-dir in extra makes
+    // the plan empty, so we never append a second one.
+    ...obscuraFontArgv(resolveObscuraFontPlan(
+      options.fontDir ?? 'auto',
+      options.fontProbe ?? { platform: process.platform, env: process.env, exists: existsSync },
+      options.extra,
+    )),
     ...userArgs,
   ]
 }
@@ -709,6 +726,8 @@ export async function launchObscuraServe(
     storageDir?: string
     stealth?: boolean
     extraArgs?: string
+    /** `obscuraFontDir` knob forwarded to argv assembly ('auto' fixes CJK tofu). */
+    fontDir?: string
     statePath?: string
     timeoutMs?: number
     platform?: string
@@ -741,7 +760,7 @@ export async function launchObscuraServe(
 
   const port = await ioImpl.makePort()
   const readyFile = join(tmpdir(), `dsh-browser-cdp-obscura-ready-${port}.json`)
-  const args = buildObscuraServeArgs({ port, stealth: options.stealth, storageDir, readyFile, extra: options.extraArgs })
+  const args = buildObscuraServeArgs({ port, stealth: options.stealth, storageDir, readyFile, extra: options.extraArgs, fontDir: options.fontDir })
   ioImpl.removeFile(readyFile)
 
   let pid = 0

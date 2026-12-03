@@ -738,6 +738,8 @@ export interface RefreshInput {
   lightpandaArgs?: string
   /** Obscura backend — extra `obscura serve` args (config knob), filtered by the launcher. */
   obscuraArgs?: string
+  /** Obscura backend — font-dir knob for the managed serve ('auto' = system dirs). */
+  obscuraFontDir?: string
   /**
    * Tabbit bridge — how the host answers "is the tabbit CLI usable right now".
    *

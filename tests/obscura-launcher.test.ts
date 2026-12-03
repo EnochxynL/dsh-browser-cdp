@@ -113,3 +113,47 @@ describe('obscura serve singleton & stop', () => {
     expect(events).toContain('remove')
   })
 })
+
+/**
+ * R2 — font-dir injection branches. `auto` is the product default: obscura ships no
+ * fonts and its render layer defaults to an EMPTY dir list, so without this the
+ * screenshot of a Chinese page is tofu (11,017 B vs 34,384 B — findings A1).
+ * The probe is injected so the table is testable without touching the real fs.
+ */
+describe('obscura serve font dirs', () => {
+  const winProbe = { platform: 'win32', env: { HOME: 'C:/Users/u' }, exists: (p: string) => p === 'C:/Windows/Fonts' }
+  const base = { port: 9335, storageDir: 'C:/p', fontProbe: winProbe }
+
+  it('auto injects each existing system dir, after --storage-dir and before user args', () => {
+    const args = buildObscuraServeArgs({ ...base, extra: '--user-agent ua' })
+    const stage = args.indexOf('--storage-dir')
+    const font = args.indexOf('--font-dir')
+    const ua = args.indexOf('--user-agent')
+    expect(args[font + 1]).toBe('C:/Windows/Fonts')
+    expect(stage).toBeLessThan(font)
+    expect(font).toBeLessThan(ua)
+  })
+
+  it('off / empty pass nothing (the pre-1.24.0 behaviour stays reachable)', () => {
+    expect(buildObscuraServeArgs({ ...base, fontDir: 'off' })).not.toContain('--font-dir')
+    expect(buildObscuraServeArgs({ ...base, fontDir: '' })).not.toContain('--font-dir')
+  })
+
+  it('an explicit path is passed verbatim', () => {
+    const args = buildObscuraServeArgs({ ...base, fontDir: 'D:/fonts/cjk' })
+    expect(args[args.indexOf('--font-dir') + 1]).toBe('D:/fonts/cjk')
+  })
+
+  it('a user --font-dir in obscuraArgs wins (never a second one)', () => {
+    const args = buildObscuraServeArgs({ ...base, extra: '--font-dir D:/mine' })
+    expect(args.filter((a) => a === '--font-dir')).toHaveLength(1)
+    expect(args[args.indexOf('--font-dir') + 1]).toBe('D:/mine')
+  })
+
+  it('unresolved auto injects nothing but keeps the managed argv intact', () => {
+    const args = buildObscuraServeArgs({ ...base, fontProbe: { ...winProbe, exists: () => false } })
+    expect(args).not.toContain('--font-dir')
+    expect(args[args.indexOf('--workers') + 1]).toBe('1')
+    expect(args).toContain('--stealth')
+  })
+})

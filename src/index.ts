@@ -1816,6 +1816,8 @@ interface EgoRuntimeConfig {
   readonly lightpandaArgs: string
   /** Obscura backend — extra `obscura serve` args for managed `obscura` rows. */
   readonly obscuraArgs: string
+  /** Obscura backend — font-dir knob for the managed serve ('auto' = system dirs → CJK fixed). */
+  readonly obscuraFontDir: string
   // ── 阶段 10: JEV/Laya judge (design-jev-pipeline.md) ────────────────────
   //
   // Listed field-by-field rather than as one `JudgeSettings` object, for a
@@ -3364,6 +3366,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     get localUserDataDir() { return resolveConfig(bridge.source() as RawConfig).localUserDataDir },
     get lightpandaArgs() { return resolveConfig(bridge.source() as RawConfig).lightpandaArgs },
     get obscuraArgs() { return resolveConfig(bridge.source() as RawConfig).obscuraArgs },
+    get obscuraFontDir() { return resolveConfig(bridge.source() as RawConfig).obscuraFontDir },
     get allowProbeColdStart() { return resolveConfig(bridge.source() as RawConfig).allowProbeColdStart },
     get cliFramePollEnabled() { return resolveConfig(bridge.source() as RawConfig).cliFramePollEnabled },
     // ── 阶段 10: JEV/Laya judge ─────────────────────────────────────────
@@ -4285,6 +4288,8 @@ bridge.onChange(() => { /* volatile reads happen inside whenFor/gatePolicy */ })
           lightpandaArgs: resolved.lightpandaArgs,
           // Obscura backend — managed-serve extra args for `obscura` rows.
           obscuraArgs: resolved.obscuraArgs,
+          // Obscura backend — font dirs for the managed serve (CJK tofu fix).
+          obscuraFontDir: resolved.obscuraFontDir,
           // R7 — the local ego CLI link probes through the host subprocess
           // service, and gets our bundled harness only when it opts in.
           cliIo: createSubprocessCliIo(ctx.subprocess),

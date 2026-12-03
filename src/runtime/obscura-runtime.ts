@@ -40,6 +40,7 @@ async function probe({ input, cache, suggested, link, now }: ProbeContext): Prom
     storageDir: link.storageDir,
     stealth: link.stealth !== false,
     extraArgs: input.obscuraArgs,
+    fontDir: input.obscuraFontDir,
     timeoutMs: input.timeoutMs,
   }, input.launcherIo as never)
   if (!launch.ok) {

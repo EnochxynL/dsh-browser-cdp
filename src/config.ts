@@ -280,6 +280,7 @@ export const Config = z.object({
   // ── Lightpanda backend: managed-serve knob (the row carries its own path) ──
   lightpandaArgs: z.string().description('Extra args appended to a managed `lightpanda serve` argv. --host/--port are managed and cannot be overridden.').volatile(),
   obscuraArgs: z.string().description('Extra args appended to a managed `obscura serve` argv. --host/--port/--workers/--ready-file are managed and cannot be overridden.').volatile(),
+  obscuraFontDir: z.string().default('auto').description('Font directories for the managed `obscura serve` (its --font-dir, repeatable). auto (default) = the platform system font dirs that exist, which is what stops CJK screenshots from rendering as tofu; off = pass none (pre-1.24.0 behaviour); an absolute path = that directory verbatim. A --font-dir already present in obscuraArgs always wins.').volatile(),
   // Deprecated read-compatible keys. The settings UI only writes canonical keys.
   castFpsCap: z.number().min(0).max(60).step(1),
   screencastQuality: z.number().min(1).max(100).step(1),
@@ -694,6 +695,9 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     localUserDataDir: typeof config.localUserDataDir === 'string' ? config.localUserDataDir : '',
     lightpandaArgs: trimmed(config.lightpandaArgs),
     obscuraArgs: trimmed(config.obscuraArgs),
+    // Same value as the schema .default(): absent = 'auto' (fonts injected), an
+    // explicitly cleared field = '' = off (a deliberate opt-out, not "auto").
+    obscuraFontDir: config.obscuraFontDir === undefined ? 'auto' : trimmed(config.obscuraFontDir),
     remoteEnabled: config.remoteEnabled === undefined ? true : Boolean(config.remoteEnabled),
     // 安全闸门，默认禁用：只有显式 true（布尔或字符串形式）才打开。不用宽
     // Boolean() 转换 —— 手改 YAML 写出的 'false' / 0 必须仍然是关，否则一个
