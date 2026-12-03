@@ -1,3 +1,16 @@
+## 1.24.0-rc.1 (2026-12-03)
+
+**obscura 截图中文豆腐修复：默认注入系统字体目录（`obscuraFontDir`）。**
+
+同一页 DOM 文本逐字正常、截图却全是豆腐——obscura 自带渲染栈，字体目录默认为空。实测同一 data: URL 页：无字体 11,017 B / 带 `--font-dir` 34,384 B，就绪 166→135 ms（零代价）。
+
+- 新 `src/fonts.ts`：三平台默认字体目录表 + `resolveObscuraFontPlan` 四分支（`auto` / `off` / 绝对路径 / `obscuraArgs` 自带 `--font-dir`），未命中报 `unresolved` 而不是静默不传。
+- 新配置 `obscuraFontDir`（`default('auto')`、`volatile()`，改后需冷启）；`types.ts` / `RawConfig` 同字段。
+- `buildObscuraServeArgs` 在 `--storage-dir` 之后、用户 extra 之前逐目录注入一次（每目录一个 `--font-dir`）；`obscura-runtime` → `launchObscuraServe` → argv 全通。
+- 测试：`tests/fonts.test.ts` 15 条 + launcher 四分支 5 条 + config 期望补字段。
+- 门禁：typecheck 绿；全量 vitest 绿；build 绿。
+- 回滚：`obscuraFontDir: 'off'` 即回到旧行为（新增开关，不改默认渲染链路）。
+
 ## 1.23.0 (2026-12-03)
 
 **工具面隔离重做：子代理零注入 + lazy 真正按会话（宿主 `when` 基座）。**
