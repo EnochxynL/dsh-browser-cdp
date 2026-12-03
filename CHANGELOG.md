@@ -1,3 +1,9 @@
+## 1.26.0 (2026-12-03)
+
+**1.26.0 正式版：与 `1.26.0-rc.1` 同码，仅版本号。**
+
+人验收（rc.1 上执行）：README / `docs/obscura.md` / `docs/channel-ladder.md` 三处口径一致、无"无字体开关"旧说法；doctor 的 legend 一行能回答"google 为什么没有 fallback"。回滚风险为零（纯文档 + 一行输出）。
+
 ## 1.26.0-rc.1 (2026-12-03)
 
 **通道阶梯唯一真源：`docs/channel-ladder.md` + `src/channel-ladder.ts` + doctor legend。**
