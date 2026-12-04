@@ -1,3 +1,14 @@
+## 1.27.1 (2026-12-04)
+
+**修复 issue #25：lazy 根会话零 `bcdp_*` 工具（连常驻的 `bcdp_help` 都缺失）。**
+
+- 根因：`registerTool` 把宿主方法 `ctx.tools.register` **解绑**再调（`const register = ctx.tools.register; register(...)`），丢掉 `this`。宿主 `ToolsService.register()` 末行靠 `this.layers.effect(...)`，cordis 影子代理只在成员调用时重绑 this——解绑后首个注册即抛 `Cannot read properties of undefined (reading 'layers')`，被工具面装配 try/catch 吞成一条不落盘的 warn，于是全部 `bcdp_*` 静默消失（插件却 active、HTTP 面正常）。
+- 修复：改为**成员调用** `ctx.tools.register(registered, when ? { when } : undefined)`；`src/types.ts` 的 `ToolRegistrar.register` 如实加宽为 `(tool, options?) => () => void`（低估签名正是当初 `as unknown as` 强转的来源，而强转顺带卸掉了 this）。`registerTool` 是主路径与 `legacyEgoToolNames` 别名路径的共同闸门，单点全覆盖。
+- 可观测性：`registerTool` 维护真实注册成功计数，装配降级 warn 带上「已注册 N 个 / 卡在哪个 / 原因」，不再只留一条无上下文 warn。
+- 文档漂移修正：tier 真源 `toolTiers.ts` 的 `CORE=['bcdp_help']`（1.7.0 起 status 降入 act），但 `config.ts`/`help.ts` 多处仍写「lazy 只常驻 bcdp_status / 先调 bcdp_status 解锁」——会误导模型去调一个冷启动时同样 sealed 的工具，已全部改为 bcdp_help。
+- 附带：本版一并发布插件图标 `icon.svg` 与 client 半一处改动。
+- 验证：`tsc` 两半 exit0；`vitest` 1906 passed / 0 failed；真实 `ToolRuntime` 上「解绑即崩 / 成员调用即通」A/B；0.2.2-rc.5 农场格会话 `request/header` 含 `bcdp_help`、dsh-context 面板过滤 `bcd`=1。
+
 ## 1.27.0 (2026-12-03)
 
 **1.27.0 正式版：与 `1.27.0-rc.1` 同码，仅版本号。**

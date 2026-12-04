@@ -949,6 +949,11 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 		// Each icon carries explicit width/height (scaled from a 24 viewBox)
 		// so it renders at a sane size even if no CSS rule targets it.
 		const ICON_GLOBE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 3c2.5 2.4 3.8 5.4 3.8 9S14.5 18.6 12 21"/><path d="M12 3C9.5 5.4 8.2 8.4 8.2 12s1.3 6.6 3.8 9"/><path d="M3 12h18"/></svg>`;
+		// 设置分节导航图标：与包图标 icon.svg 同一母题（浏览器窗口 + 光标），
+		// 但去掉实心底板——settings.section.icon 是 currentColor 单线槽，底色由
+		// 宿主导航行给。光标与窗框之间用 mask 挖 1.45u 光环（≈2.9 stroke 的一半
+		// 每侧），否则同色的白叠白（这里是同色叠同色）会糊成一块。
+		const ICON_SECTION_BROWSER = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><defs><mask id="dsh-cdp-sec-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M12.6 10.6 L12.6 17.67 L14.44 15.97 L15.73 18.69 L17.09 18.08 L15.8 15.43 L18.31 15.29 Z" fill="#000" stroke="#000" stroke-width="2.9" stroke-linejoin="round"/></mask></defs><g mask="url(#dsh-cdp-sec-cut)"><rect x="3.6" y="4.6" width="16.8" height="13.4" rx="2.6" stroke="currentColor" stroke-width="1.7"/><path d="M3.6 8.6h16.8" stroke="currentColor" stroke-width="1.6" stroke-opacity="0.5"/></g><path d="M12.6 10.6 L12.6 17.67 L14.44 15.97 L15.73 18.69 L17.09 18.08 L15.8 15.43 L18.31 15.29 Z" fill="currentColor"/></svg>`;
 		const ICON_REFRESH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.5-5.8"/><path d="M20 4.5V9h-4.5"/></svg>`;
 		const ICON_CLOCK = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>`;
 		const ICON_CLOSE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
@@ -1132,7 +1137,7 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 			var size = typeof props.size === 'number' && props.size > 0 ? props.size : 16
 			return React.createElement('span', {
 				style: { display: 'inline-flex', width: size + 'px', height: size + 'px', alignItems: 'center', justifyContent: 'center' },
-				dangerouslySetInnerHTML: { __html: ICON_GLOBE },
+				dangerouslySetInnerHTML: { __html: ICON_SECTION_BROWSER },
 			})
 		}
 

@@ -129,7 +129,7 @@ describe("tierAllowed policy gates", () => {
   });
 
   it("escape now waits for activity like every other tier (its switch still seals it)", () => {
-    // 1.7.0：冷启动不再可用——先调 bcdp_status 才能拿到逃生舱（代价换来常驻面收窄）。
+    // 1.7.0：冷启动不再可用——先调常驻的 bcdp_help（唯一 core 解锁入口）才能拿到逃生舱（代价换来常驻面收窄）。
     expect(tierAllowed("escape", P({ sessionDepth: 0 }))).toBe(false);
     // 一次活动（任意深度 >= 1）就放行；escape 不是渐进批。
     expect(tierAllowed("escape", P({ sessionDepth: 1 }))).toBe(true);

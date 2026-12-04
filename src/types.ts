@@ -56,7 +56,14 @@ export interface ToolExec {
 export type ToolExecute = (args: Record<string, unknown>, exec: ToolExec) => Promise<unknown> | unknown
 
 export interface ToolRegistrar {
-  register(tool: unknown): unknown
+  /**
+   * The host method is `register(definition, options?)`: `options.when` carries the
+   * per-session visibility predicate, and it returns a disposer. Declaring the real
+   * shape here is what lets `registerTool` make a plain **member call** — the host
+   * relies on `this`, so pulling the method off the object (and casting it) drops
+   * `this` and throws inside `ToolsService.register()` (issue #25).
+   */
+  register(tool: unknown, options?: unknown): () => void
 }
 
 export interface LoggerLike {

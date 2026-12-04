@@ -3514,6 +3514,15 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // 已注册工具的句柄表：`/bcdp tabs|shot` 复用同一实现（同一 buildScript / ego 锁），
   // 不另写探测脚本，也不经过模型工具面。
   const toolHandles = new Map<string, ToolHandle>()
+  // issue #25: an assembly throw used to leave a single context-free warn, and the
+  // Desktop does not persist plugin warns — so "active but zero tools" looked like an
+  // environment fault. Track the real registration count so the degraded-path log can
+  // say how many tools made it and where it stopped. (Deliberately NOT surfaced as a
+  // bcdp_status output field: status is the always-resident tool, so a new property
+  // costs tokens every turn even when null, and if assembly fails early status never
+  // registers to read it from anyway.)
+  let registeredOk = 0
+  let lastRegisteredName = ''
   /**
    * 一次性注册（**永不反注册**）：失败归一化包装 + `when` 谓词。
    *
@@ -3537,8 +3546,15 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
           }
         : tool
     const when = whenFor(name)
-    const register = ctx.tools.register as unknown as (t: unknown, o?: unknown) => () => void
-    const dispose = register(registered, when ? { when } : undefined)
+    // Must be a MEMBER call: ToolsService.register() closes over `this` (it ends in
+    // `this.layers.effect(...)`), and cordis only re-binds `this` for a member call
+    // (`createShadowMethod` Proxy). Detaching it (`const r = ctx.tools.register`)
+    // throws `Cannot read properties of undefined (reading 'layers')` on the first
+    // tool, the assembly try/catch swallows it, and every bcdp_* tool — including the
+    // resident bcdp_help — silently disappears (issue #25).
+    const dispose = ctx.tools.register(registered, when ? { when } : undefined)
+    registeredOk += 1
+    lastRegisteredName = name
     // Cordis lifecycle: unregister the tool when the plugin unmounts.
     ctx.effect?.(() => dispose)
   }
@@ -3576,7 +3592,10 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     registerHelpAndDoctor(ctx, cfg, reg, tierView)
   } catch (error) {
     ctx.logger?.warn?.(
-      `dsh-browser-cdp: tool surface assembly degraded (HTTP surface unaffected): ${(error as Error).message}`,
+      `dsh-browser-cdp: tool surface assembly degraded (HTTP surface unaffected): ` +
+        `${registeredOk} tool(s) registered before failure` +
+        `${lastRegisteredName ? ` (last=${lastRegisteredName})` : ''}: ` +
+        `${(error as Error).message}`,
     )
   }
   // 注入面与分级表自检：出现表上没登记的名—= 它落到了默认 extended，lazy 模式
