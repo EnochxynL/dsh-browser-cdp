@@ -2,7 +2,7 @@
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "id": "dsh-browser-cdp",
   "name": "dsh-browser-cdp",
-  "version": "1.27.1",
+  "version": "1.27.2-rc.1",
   "manifestVersion": "0.15",
   "facets": {
     "host": {
@@ -98,7 +98,7 @@
               ],
               "label": "逃生舱 script（1 个）",
               "kind": "boolean",
-              "hint": "与其它非 core 档一样等浏览器活动（1.7.0 起不再有「始终可达」豁免）：先调 bcdp_status 即可拿到它，一个 heredoc 能做到其余大多数工具的事。关 = 封印。"
+              "hint": "与其它非 core 档一样等浏览器活动（1.7.0 起不再有「始终可达」豁免）：先调 bcdp_help 即可拿到它，一个 heredoc 能做到其余大多数工具的事。关 = 封印。"
             },
             {
               "path": [
@@ -114,7 +114,7 @@
               ],
               "label": "按会话隔离解锁 (Per-session unlock)",
               "kind": "boolean",
-              "hint": "开（默认）= 每个会话各自调 bcdp_status 解锁，不会影响到其他会话；关 = 进程级共享（任一会话解锁对所有会话生效，历史行为）。宿主不支持时自动降级为关。"
+              "hint": "开（默认）= 每个会话各自调 bcdp_help 解锁，不会影响到其他会话；关 = 进程级共享（任一会话解锁对所有会话生效，历史行为）。宿主不支持时自动降级为关。"
             },
             {
               "path": [

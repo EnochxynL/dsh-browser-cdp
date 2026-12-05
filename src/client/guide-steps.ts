@@ -6,7 +6,7 @@
  *
  * 术语来源（不在本文件自造译名）：
  * - 分组名 `工具封印 / 基础 / 截图与推流 / 评审`：`FAM_FIELD_GROUPS` 的 `zh/en`；
- * - `bcdp_status` / 懒注入 / 扩展能力：`src/client/index.ts` 的 `toolInjection`、`toolExtended` 字段组。
+ * - `bcdp_help` / 懒注入 / 扩展能力：`src/client/index.ts` 的 `toolInjection`、`toolExtended` 字段组。
  */
 import type { GuideLocale, GuideStep } from './guide.tsx'
 
@@ -18,7 +18,7 @@ export const BROWSER_CDP_GUIDE_STEPS: Partial<Record<GuideLocale, readonly Guide
     },
     {
       title: '工具是懒注入的，不要以为没装上',
-      body: '默认只常驻 bcdp_status（它是解锁入口），其余工具在你第一次调用 bcdp_* 之后才铺开；闲置回收后又收起。想一挂载就全给，把「工具注入模式」改成 always。',
+      body: '默认只常驻 bcdp_help（它是解锁入口），其余工具在你第一次调用 bcdp_* 之后才铺开；闲置回收后又收起。想一挂载就全给，把「工具注入模式」改成 always。',
     },
     {
       title: 'agent 在动页面时你能看见',
@@ -32,7 +32,7 @@ export const BROWSER_CDP_GUIDE_STEPS: Partial<Record<GuideLocale, readonly Guide
     },
     {
       title: 'Tools are lazily injected, not missing',
-      body: 'Only bcdp_status stays resident by default (it is the unlock entry); the rest arrive after your first bcdp_* call and are sealed back on idle reaping. Want everything at mount? Set "Injection mode" to always.',
+      body: 'Only bcdp_help stays resident by default (it is the unlock entry); the rest arrive after your first bcdp_* call and are sealed back on idle reaping. Want everything at mount? Set "Injection mode" to always.',
     },
     {
       title: 'You can watch the agent drive pages',
