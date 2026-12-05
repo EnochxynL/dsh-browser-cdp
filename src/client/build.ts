@@ -8,4 +8,4 @@
  *
  * Keep in sync with package.json — `node scripts/bump.mjs <version>` writes both.
  */
-export const CLIENT_BUILD = '1.27.4-rc.0'
+export const CLIENT_BUILD = '1.27.4-rc.1'
