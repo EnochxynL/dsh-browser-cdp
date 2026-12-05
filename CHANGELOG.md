@@ -1,3 +1,15 @@
+## 1.27.4-rc.0 (2026-12-06)
+
+> 预发布：内容与后续正式版一致，先行验证侧栏引导卡面。
+
+**修复：侧栏引导页的「CDP 浏览器」卡没有图标、也没有一行说明。**
+
+- 根因：宿主引导卡直接消费 better-sidebar descriptor 的 `icon` / `description` 字段（契约见宿主 `packages/client/ui-sidebar-right/src/client/tab-registry.ts` 的 `SidebarRightGuideEntry`：缺 `icon` 就画占位方块，缺 `description` 就只剩标题）。本插件 `mountSidebarTab()` 一直只写了 `id`/`title`/`order`/`single`/`component`。
+- 修复：descriptor 补 `icon: function (size)`（内联 SVG 经 `dangerouslySetInnerHTML`，currentColor 单线）与 `description: function () { return wt('tabDesc') }`。
+- 图标：新增 `ICON_TAB_BROWSER(size)` 工厂，与设置分节图标 `ICON_SECTION_BROWSER` 同一母题（浏览器窗口 + 光标），两处差别都是必需的——尺寸由宿主请求（BS 的 `descriptorIcon` 转发 `props.size`），mask id 另起 `dsh-cdp-tab-cut`（`<mask id>` 是文档级的，复用会让两个入口共用同一份定义）。
+- 词条：`tabDesc` 落 `src/client/locales.ts`（字典文件）而非 `index.ts` 的 `watchZh`——本仓 locale 守卫对 `index.ts` 做 C-ui 硬编码棘轮，新中文写在那里会抬高基线；经 `Object.assign` 并入后 `wt()` 取词路径不变。
+- 验证：`npm run typecheck` exit 0；`npm test` 全绿（新增 `tests/sidebar-tab-descriptor.test.ts` 三条契约断言）；`npm run build` 成功。
+
 ## 1.27.1 (2026-12-04)
 
 **修复 issue #25：lazy 根会话零 `bcdp_*` 工具（连常驻的 `bcdp_help` 都缺失）。**

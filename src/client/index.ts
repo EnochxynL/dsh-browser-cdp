@@ -954,6 +954,14 @@ const inject = ['slots', 'locale', 'connection', 'sessions', 'conversation']
 		// 宿主导航行给。光标与窗框之间用 mask 挖 1.45u 光环（≈2.9 stroke 的一半
 		// 每侧），否则同色的白叠白（这里是同色叠同色）会糊成一块。
 		const ICON_SECTION_BROWSER = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><defs><mask id="dsh-cdp-sec-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M12.6 10.6 L12.6 17.67 L14.44 15.97 L15.73 18.69 L17.09 18.08 L15.8 15.43 L18.31 15.29 Z" fill="#000" stroke="#000" stroke-width="2.9" stroke-linejoin="round"/></mask></defs><g mask="url(#dsh-cdp-sec-cut)"><rect x="3.6" y="4.6" width="16.8" height="13.4" rx="2.6" stroke="currentColor" stroke-width="1.7"/><path d="M3.6 8.6h16.8" stroke="currentColor" stroke-width="1.6" stroke-opacity="0.5"/></g><path d="M12.6 10.6 L12.6 17.67 L14.44 15.97 L15.73 18.69 L17.09 18.08 L15.8 15.43 L18.31 15.29 Z" fill="currentColor"/></svg>`;
+		// 侧栏引导卡图标（better-sidebar descriptor 用）：同一母题，两处差别都是必需的——
+		// ① 尺寸由宿主请求（BS 的 descriptorIcon 会把 props.size 传进来，写死 16 在大卡位上会糊）；
+		// ② mask id 另起一个。SVG 的 <mask id> 是文档级的，复用 dsh-cdp-sec-cut 会让设置导航
+		// 图标与侧栏卡共用同一份定义（几何相同所以看不出毛病，但那是隐性耦合）。
+		function ICON_TAB_BROWSER(size: any) {
+			var s = size || 16;
+			return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none"><defs><mask id="dsh-cdp-tab-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M12.6 10.6 L12.6 17.67 L14.44 15.97 L15.73 18.69 L17.09 18.08 L15.8 15.43 L18.31 15.29 Z" fill="#000" stroke="#000" stroke-width="2.9" stroke-linejoin="round"/></mask></defs><g mask="url(#dsh-cdp-tab-cut)"><rect x="3.6" y="4.6" width="16.8" height="13.4" rx="2.6" stroke="currentColor" stroke-width="1.7"/><path d="M3.6 8.6h16.8" stroke="currentColor" stroke-width="1.6" stroke-opacity="0.5"/></g><path d="M12.6 10.6 L12.6 17.67 L14.44 15.97 L15.73 18.69 L17.09 18.08 L15.8 15.43 L18.31 15.29 Z" fill="currentColor"/></svg>';
+		}
 		const ICON_REFRESH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.5-5.8"/><path d="M20 4.5V9h-4.5"/></svg>`;
 		const ICON_CLOCK = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>`;
 		const ICON_CLOSE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
@@ -5995,6 +6003,16 @@ clearTimeout((panel as any)._dshHideT)
 			var disposeTab = betterSidebar.registerTab({
 				id: 'dsh-browser-cdp:watch',
 				title: function () { return wt('title') },
+				// 引导页卡片两样都不能缺：宿主契约里 descriptor 没有 icon 就画占位方块，
+				// 没有 description 就只剩标题（同屏其它卡都是图标 + 一行说明）。
+				description: function () { return wt('tabDesc') },
+				icon: function (size: any) {
+					var s = size || 16
+					return React.createElement('span', {
+						style: { display: 'inline-flex', width: s + 'px', height: s + 'px', alignItems: 'center', justifyContent: 'center' },
+						dangerouslySetInnerHTML: { __html: ICON_TAB_BROWSER(s) },
+					})
+				},
 				order: 70,
 				single: true,
 				// No urlTarget: this tab is a live screencast of the AGENT

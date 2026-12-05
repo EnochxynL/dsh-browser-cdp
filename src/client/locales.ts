@@ -33,6 +33,9 @@ export const SPACE_META_EN: Record<string, string> = {
   staleAgo: 'last update {n}m ago',
   staleReconnect: 'Reconnect',
   staleSent: 'reconnecting…',
+  // 侧栏引导卡副标题（1.27.4）。新词条必须住在字典文件：写进 index.ts 的 watchZh
+  // 会被本仓 locale 守卫计作硬编码（C-ui 棘轮只降不升）。
+  tabDesc: 'Live view of the agent browser driven by bcdp_* tools',
 }
 
 /** 中文词条。 */
@@ -54,4 +57,5 @@ export const SPACE_META_ZH: Record<string, string> = {
   staleAgo: '已停更 {n} 分钟',
   staleReconnect: '重连',
   staleSent: '重连中…',
+  tabDesc: '实时观察 agent 浏览器画面（bcdp_* 工具）',
 }
