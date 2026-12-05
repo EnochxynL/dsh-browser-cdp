@@ -1,4 +1,4 @@
-## 1.27.4-rc.1 (2026-12-06)
+## 1.27.4-rc.2 (2026-12-06)
 
 > 预发布：内容与后续正式版一致，先行验证侧栏引导卡面。
 
@@ -9,6 +9,7 @@
 - 图标：新增 `ICON_TAB_BROWSER(size)` 工厂，与设置分节图标 `ICON_SECTION_BROWSER` 同一母题（浏览器窗口 + 光标），两处差别都是必需的——尺寸由宿主请求（BS 的 `descriptorIcon` 转发 `props.size`），mask id 另起 `dsh-cdp-tab-cut`（`<mask id>` 是文档级的，复用会让两个入口共用同一份定义）。
 - 词条：`tabDesc` 落 `src/client/locales.ts`（字典文件）而非 `index.ts` 的 `watchZh`——本仓 locale 守卫对 `index.ts` 做 C-ui 硬编码棘轮，新中文写在那里会抬高基线；经 `Object.assign` 并入后 `wt()` 取词路径不变。
 - 验证：`npm run typecheck` exit 0；`npm test` 全绿（新增 `tests/sidebar-tab-descriptor.test.ts` 三条契约断言）；`npm run build` 成功。
+- rc 阶梯说明：rc.0/rc.1 的 tag 驱动 CI 在「产物一致性」闸报红——本仓 `node_modules` 的 undici 与 `package-lock.json` 钉的 8.13.1 不同源，本地重建出的 `lib/undici-*.js` chunk 名与 CI 不一致（宿主半 `lib/index.js` 里烘焙的 `CLIENT_BUILD` 也必须跟着版本走）。rc.2 的产物改由 `npm ci --legacy-peer-deps` 的 CI 同源安装构建，与闸门一致。
 
 ## 1.27.1 (2026-12-04)
 
