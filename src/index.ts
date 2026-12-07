@@ -726,10 +726,33 @@ function isHeadlessDetected(platform: NodeJS.Platform = process.platform, env: N
  *
  * Platform/env are injectable for testing; production calls use process defaults.
  */
-export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process.platform, baseEnv = process.env }: { platform?: NodeJS.Platform; baseEnv?: NodeJS.ProcessEnv } = {}): NodeJS.ProcessEnv {
+/**
+ * Bridge the per-call dialog policy into the harness env.
+ *
+ * Three spawn channels (ego, ego-linux, ego-cli) all funnel through
+ * `resolveEgoEnv`, so this is the one place that has to know about it. Returns
+ * the SAME object when there is nothing to inject, so the no-policy env stays
+ * byte-identical to the pre-#28 behaviour.
+ * @internal exported for tests
+ */
+export function applyDialogPolicy(
+  env: NodeJS.ProcessEnv,
+  dialogPolicy?: DialogPolicySpec,
+): NodeJS.ProcessEnv {
+  if (dialogPolicy === undefined || dialogPolicy.policy === 'ignore') return env
+  const next: NodeJS.ProcessEnv = { ...env, BCDP_DIALOG_POLICY: dialogPolicy.policy }
+  if (typeof dialogPolicy.text === 'string' && dialogPolicy.text !== '') {
+    next.BCDP_DIALOG_TEXT = dialogPolicy.text
+  }
+  return next
+}
+
+export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process.platform, baseEnv = process.env }: { platform?: NodeJS.Platform; baseEnv?: NodeJS.ProcessEnv } = {}, dialogPolicy?: DialogPolicySpec): NodeJS.ProcessEnv {
   if (AUTO_ADAPT_OFF) {
     // New switch explicitly disabled: original behavior, inherit verbatim.
-    return baseEnv
+    // The dialog policy is NOT part of the adaptation surface (it must work in
+    // every mode), so it is layered on even here.
+    return applyDialogPolicy(baseEnv, dialogPolicy)
   }
   const env: NodeJS.ProcessEnv = { ...baseEnv }
   // Electron hosts (DSH Desktop): process.execPath is the Electron binary, and
@@ -825,7 +848,7 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   if (env.EGO_LINUX_CURSOR_NAME === undefined && typeof cfg?.cursorName === 'string' && cfg.cursorName !== '') {
     env.EGO_LINUX_CURSOR_NAME = cfg.cursorName
   }
-  return env
+  return applyDialogPolicy(env, dialogPolicy)
 }
 
 // ── egress Phase 4 / task_4.3: doctor 的两行体检 ────────────────────────────
@@ -1565,7 +1588,7 @@ function maybeKickCliPoller(cfg: EgoRuntimeConfig): void {
  * than looping, so a genuine error is never masked by tab churn.
  * @internal exported for tests
  */
-export const TAB_STUCK_RE = /no active tab|navigation (?:timed out|timeout)|page\.goto[\s\S]*timeout|timed out after \d+ms|net::ERR_|waiting for (?:document|load) timed out|TimeoutError|target closed/i
+export const TAB_STUCK_RE = /no active tab|navigation (?:timed out|timeout)|page\.goto[\s\S]*timeout|timed out after \d+ms|net::ERR_|waiting for (?:document|load) timed out|TimeoutError|target closed|no dialog is showing[\s\S]*cdp request timed out: page\.enable/i
 
 /**
  * A dead cached ws (the browser was relaunched behind the SAME endpoint) surfaces
@@ -1871,9 +1894,53 @@ interface EgoRuntimeConfig {
   readonly jevWallMs: number
 }
 
+/**
+ * How the browser harness should settle a JS dialog that the CURRENT call
+ * triggers (issue #28).
+ *
+ * `dismiss` is the default: an alert is harmless and cancelling a "leave this
+ * page?" confirm is the safe answer. `accept` is the caller's opt-in (with
+ * `text` for a prompt). `ignore` leaves the dialog alone — used for every tool
+ * that is not a click/keypress.
+ */
+export interface DialogPolicySpec {
+  policy: 'dismiss' | 'accept' | 'ignore'
+  text?: string
+}
+
 interface ExecLike {
   signal?: AbortSignal
+  /** Per-call dialog policy, consumed by `runEgoScript` (never sent as an arg). */
+  dialogPolicy?: DialogPolicySpec
 }
+
+/**
+ * Derive the dialog policy for one tool call (issue #28).
+ *
+ * Only the two input tools can open a dialog synchronously, and only they get a
+ * policy: everything else (including `bcdp_js`/`bcdp_navigate`, whose dialogs
+ * need a different race design) runs under `ignore`, which is byte-identical
+ * to the pre-#28 behaviour.
+ * @internal exported for tests
+ */
+export function dialogPolicyFor(name: string, args: Record<string, unknown>): DialogPolicySpec {
+  if (name !== 'bcdp_click' && name !== 'bcdp_key') return { policy: 'ignore' }
+  const policy = str(args.dialog, '').trim().toLowerCase() === 'accept' ? 'accept' : 'dismiss'
+  const text = str(args.dialogText, '')
+  return text === '' ? { policy } : { policy, text }
+}
+
+/**
+ * `bcdp_dialog` failure hints (issue #28). Page content never enters these —
+ * they are fixed instructions, and `dialog.message` is only ever reported as a
+ * data field.
+ * @internal exported for tests
+ */
+export const DIALOG_OWNERSHIP_HINT =
+  'each bcdp_* call runs in its own CDP session, so only the call that triggered a dialog can answer it: bcdp_click / bcdp_key settle it by default (add dialog:"accept" to confirm, dialogText for prompts). No dialog is waiting for this call — re-run the action that opens it instead of calling bcdp_dialog.'
+/** @internal exported for tests */
+export const DIALOG_WEDGED_HINT =
+  'this tab no longer answers Page.enable or Runtime.evaluate: a dialog was opened by an earlier call that disconnected before answering it, and a dialog can only be answered by the call that opened it. This tab cannot be recovered in place — close it (bcdp_tab op=close target=<target.targetId above>) and open the page again.'
 
 /** 常驻级工具看到的工具分级视图（活动脉—+ 活动—+ 当前注入面）—*/
 interface TierView {
@@ -1925,7 +1992,8 @@ async function runEgoScript(subprocess: SubprocessService, script: string, exec:
       // Run through the node interpreter so the vendored CLI needs no +x bit.
       argv: buildEgoToolArgv(cfg.egoArgvPrefix, attach, cfg.runtimeArgs ?? ''),
       cwd: process.cwd(),
-      env: resolveEgoEnv(cfg),
+      // Issue #28 — the ONE place the per-call dialog policy reaches the browser.
+      env: resolveEgoEnv(cfg, undefined, exec.dialogPolicy),
       stdio: {
         stdin: { data: script },
         stdout: {
@@ -3104,6 +3172,10 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
     timeoutMs: TOOL_TIMEOUT_MS,
     execute: async (args: Record<string, unknown>, exec: ToolExec) =>
       withEgoLock(async () => {
+        // Issue #28: tell the harness how to settle a dialog THIS call triggers.
+        // Attached to the per-call exec (not threaded through buildScript), so
+        // the generated script and the build-time helper docs stay untouched.
+        ;(exec as unknown as ExecLike).dialogPolicy = dialogPolicyFor(opts.name, args)
         // Signal the client to auto-open the sidebar Tab on the first bcdp_*
         // tool call. markEgoToolCall() bumps a host-side counter surfaced via
         // /api/bcdp/spaces; the LivePreviewController transitions on 0 —>0 and
@@ -5570,13 +5642,15 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'bcdp_click',
       description:
-        'Click an element: CSS/xpath/loc/ref selector, or viewport x+y coordinates.',
+        'Click an element: CSS/xpath/loc/ref selector, or viewport x+y coordinates. A dialog the click opens (alert/confirm/prompt) is settled by this SAME call and reported in page.lastDialog.',
       parameters: {
         selector: { type: 'string', description: 'CSS/xpath/loc/ref=N from bcdp_snapshot; required unless x,y.' },
         x: { type: 'number', description: 'Viewport x for a coordinate click.' },
         y: { type: 'number', description: 'Viewport y for a coordinate click.' },
         label: { type: 'string', description: 'Short action label, e.g. "click submit".' },
         double: { type: 'boolean', description: 'Double-click instead of single.' },
+        dialog: { type: 'string', description: "Settle a dialog this click opens: 'dismiss' (default) | 'accept'." },
+        dialogText: { type: 'string', description: "Prompt text, with dialog:'accept'." },
         space: spaceParam,
       },
       buildScript: (args) => {
@@ -5736,7 +5810,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'bcdp_page_info',
       description:
-        'Return the current page info: url, title, viewport size (w, h), scroll offsets (sx, sy), device metrics (pw, ph), and whether a native dialog is open. Also reports `humanCheck` — whether a CAPTCHA / human-verification challenge is detected on the page (so the agent can alert the user to complete it).',
+        'Return the current page info: url, title, viewport size (w, h), scroll offsets (sx, sy) and device metrics (pw, ph). `page.dialog` = a dialog still open in the SAME call (never a standalone one); `page.lastDialog` = the one this call settled. Also reports `humanCheck` — whether a CAPTCHA / human-verification challenge is detected on the page (so the agent can alert the user to complete it).',
       parameters: {
         space: spaceParam,
       },
@@ -5949,11 +6023,13 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'bcdp_key',
       description:
-        "Press a key/combo ('Enter', 'Tab', 'Control+a', 'Escape') or type text character-by-character.",
+        "Press a key/combo ('Enter', 'Tab', 'Control+a', 'Escape') or type text character-by-character. A dialog the press opens is settled by this SAME call and reported in page.lastDialog.",
       parameters: {
         key: { type: 'string', description: "Key/combo: 'Enter', 'Control+c', 'ArrowDown', 'F5' (ignored when text is given)." },
         text: { type: 'string', description: 'Type this text instead (keyboard.type).' },
         via: { type: 'string', description: "text mode: 'type' (default, per-character) | 'insert' (keyboard.insertText, faster for long strings)." },
+        dialog: { type: 'string', description: "Settle a dialog this press opens: 'dismiss' (default) | 'accept'." },
+        dialogText: { type: 'string', description: "Prompt text, with dialog:'accept'." },
         space: spaceParam,
       },
       buildScript: (args) => {
@@ -5972,7 +6048,10 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
         return (
           `${useSpace(str(args.space, cfg.activeSpace))}${ensureRealTab()}` +
           `await page.keyboard.press(${j(k)})\n` +
-          `console.log('${SENTINEL}' + JSON.stringify({ ok: true, key: ${j(k)} }))\n`
+          // page.info() after the press surfaces page.lastDialog when the key
+          // settled a dialog (issue #28).
+          `const pginfo = await page.info()\n` +
+          `console.log('${SENTINEL}' + JSON.stringify({ ok: true, key: ${j(k)}, page: pginfo }))\n`
         )
       },
     }),
@@ -6267,11 +6346,34 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
         // Do NOT run any page.evaluate here: while a dialog is showing the page
         // JS is paused, so a Runtime.evaluate would hang. handleJavaScriptDialog
         // is a CDP command and works even under a blocking dialog.
+        //
+        // Issue #28: a fresh process can never answer a dialog it did not open
+        // (the opening event only reaches the session that enabled Page first),
+        // so a bare "No dialog is showing" was a dead end. The failure path now
+        // reports WHY, WHERE (active target) and, when the tab stops answering
+        // CDP entirely, that it is wedged plus the recovery coordinates.
+        // Every probe is bounded (4s/2s) so this stays inside the host grace.
         return (
+          `const __out = { ok: true, handled: false, accept: ${accept}, error: null, wedged: false, target: null, hint: null }\n` +
+          `try {\n` +
           `${useSpace(str(args.space, cfg.activeSpace))}${ensureRealTab()}` +
-          `const __r = await cdp("Page.handleJavaScriptDialog", ${params}).catch((e) => ({ error: String(e) }))\n` +
-          `const __ok = !!(__r && !__r.error)\n` +
-          `console.log('${SENTINEL}' + JSON.stringify({ ok: true, handled: __ok, accept: ${accept}, error: __r?.error ?? null }))\n`
+          `const __r = await cdp("Page.handleJavaScriptDialog", ${params}, undefined, 4000).catch((e) => ({ error: String((e && e.message) || e) }))\n` +
+          `__out.handled = !!(__r && !__r.error)\n` +
+          `__out.error = (__r && __r.error) || null\n` +
+          `} catch (e) { __out.error = String((e && e.message) || e) }\n` +
+          `if (!__out.handled) {\n` +
+          `  const __tabs = await browser.listTabs().catch(() => [])\n` +
+          `  const __active = __tabs.find((t) => t.active === true) || __tabs[0] || null\n` +
+          `  __out.target = __active ? { targetId: __active.targetId, url: __active.url } : null\n` +
+          // Only a timeout can mean "wedged": a plain "No dialog is showing"
+          // must not pay for two more CDP round trips.
+          `  const __slow = /timed out|timeout/i.test(String(__out.error || ""))\n` +
+          `  const __enable = __slow ? await cdp("Page.enable", {}, undefined, 2000).then(() => true).catch(() => false) : true\n` +
+          `  const __live = __slow ? await cdp("Runtime.evaluate", { expression: "1+1", returnByValue: true }, undefined, 2000).then(() => true).catch(() => false) : true\n` +
+          `  __out.wedged = __slow && !__enable && !__live\n` +
+          `  __out.hint = __out.wedged ? ${j(DIALOG_WEDGED_HINT)} : ${j(DIALOG_OWNERSHIP_HINT)}\n` +
+          `}\n` +
+          `console.log('${SENTINEL}' + JSON.stringify(__out))\n`
         )
       },
     }),

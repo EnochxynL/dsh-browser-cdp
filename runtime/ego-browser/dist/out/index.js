@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { stdout, stderr, stdin } from 'node:process';
 import { captureScreenshotClip } from '../../screenshot-clip.mjs';
+// [local patch, see runtime/PATCHES.md] Issue #28: settle JS dialogs in the call
+// that triggered them. Pure decision module, unit-tested on its own.
+import { normalizePolicy, decideDialogAction, shapeDialogResult } from '../../dialog-policy.mjs';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SRC_DIR, "..");
@@ -398,7 +401,7 @@ async function browserCdp(method, params = {}, sessionId = undefined, timeoutMs 
     const explicit = sessionId !== undefined;
     let effective = sessionId;
     if (!explicit && !BROWSER_LEVEL(method)) {
-        effective = await ensureSession();
+        effective = await ensureSession(timeoutMs);
     }
     try {
         return await rawCdp(method, params, effective, timeoutMs);
@@ -407,13 +410,17 @@ async function browserCdp(method, params = {}, sessionId = undefined, timeoutMs 
         const lost = SESSION_LOST.test(error?.message || "");
         if (lost && !explicit && !BROWSER_LEVEL(method)) {
             invalidateSession();
-            const fresh = await ensureSession();
+            const fresh = await ensureSession(timeoutMs);
             return rawCdp(method, params, fresh, timeoutMs);
         }
         throw error;
     }
 }
-async function ensureSession() {
+// [local patch, see runtime/PATCHES.md] Issue #28: the session handshake must
+// honour the SAME bound as the command that asked for it. A wedged renderer
+// makes Page.enable hang; with the 15s default the caller never reached its own
+// reporting before the host grace killed the process.
+async function ensureSession(timeoutMs = RESPONSE_TIMEOUT_MS) {
     if (state.sessionId && Date.now() - state.sessionAt < SESSION_TTL_MS) {
         return state.sessionId;
     }
@@ -437,7 +444,7 @@ async function ensureSession() {
                 state.sessionId = attached.result?.sessionId || attached.sessionId;
                 state.sessionTargetId = targetId;
             }
-            await enablePageEvents(state.sessionId);
+            await enablePageEvents(state.sessionId, timeoutMs);
             state.sessionAt = Date.now();
             return state.sessionId;
         }
@@ -493,12 +500,85 @@ function pendingDialog(sessionId = state.sessionId) {
     }
     return null;
 }
-async function enablePageEvents(sessionId) {
+// [local patch, see runtime/PATCHES.md] Issue #28 — dialog ownership + settle.
+//
+// A Page.javascriptDialogOpening event only reaches the CDP session that
+// enabled the Page domain BEFORE the dialog opened. This harness runs one
+// process per tool call, so the dialog that a click/keypress triggers belongs
+// to the very session that is about to disconnect — and an unhandled dialog
+// does more than fail that call: the renderer stays paused, so Page.enable from
+// the NEXT call times out too and the tab is wedged until it is closed.
+//
+// So the triggering call settles it: after an input dispatch times out, wait
+// briefly for the event, answer it with the policy the host injected
+// (BCDP_DIALOG_POLICY, default "dismiss"), and record what happened.
+const DIALOG_POLICY = normalizePolicy(process.env.BCDP_DIALOG_POLICY);
+const DIALOG_TEXT = process.env.BCDP_DIALOG_TEXT || '';
+const DIALOG_SETTLE_WAIT_MS = 400;
+const DIALOG_SETTLE_POLL_MS = 50;
+const DIALOG_HANDLE_TIMEOUT_MS = 3000;
+function anyPendingDialog() {
+    // Prefer the default session, then accept any session that saw the event:
+    // the click may have dispatched on an explicitly attached target.
+    const preferred = pendingDialog();
+    if (preferred) {
+        return preferred;
+    }
+    for (const params of pendingDialogs.values()) {
+        return { ...params };
+    }
+    return null;
+}
+async function settlePendingDialog(options = {}) {
+    if (DIALOG_POLICY === "ignore") {
+        return false;
+    }
+    const waitMs = Number.isFinite(options.waitMs) ? options.waitMs : DIALOG_SETTLE_WAIT_MS;
+    const deadline = Date.now() + waitMs;
+    let dialog = anyPendingDialog();
+    while (!dialog && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, DIALOG_SETTLE_POLL_MS));
+        dialog = anyPendingDialog();
+    }
+    if (!dialog) {
+        return false;
+    }
+    const decision = decideDialogAction({
+        policy: DIALOG_POLICY,
+        text: DIALOG_TEXT,
+        dialog,
+    });
+    const params = { accept: decision.accept };
+    if (decision.promptText !== undefined) {
+        params.promptText = decision.promptText;
+    }
+    let handled = false;
+    try {
+        await browserCdp("Page.handleJavaScriptDialog", params, undefined, DIALOG_HANDLE_TIMEOUT_MS);
+        handled = true;
+    }
+    catch (error) {
+        // "No dialog is showing" means it is gone already (another session
+        // answered it, or the page dismissed it): the click did land, so treat
+        // it as settled. Any other failure leaves the dialog blocking the page,
+        // so the caller keeps its timeout error instead of faking success.
+        handled = /no dialog is showing/i.test(error instanceof Error ? error.message : String(error ?? ""));
+    }
+    state.lastDialog = shapeDialogResult(dialog, decision, { handled });
+    if (handled) {
+        pendingDialogs.clear();
+        // A dialog opened mid-combo swallows the rest of the sequence; keeping
+        // phantom modifiers would poison every later key event.
+        pressedModifiers.clear();
+    }
+    return handled;
+}
+async function enablePageEvents(sessionId, timeoutMs = RESPONSE_TIMEOUT_MS) {
     if (!sessionId || pageEnabledSessions.has(sessionId)) {
         return;
     }
     try {
-        await rawCdp("Page.enable", {}, sessionId);
+        await rawCdp("Page.enable", {}, sessionId, timeoutMs);
         pageEnabledSessions.add(sessionId);
     }
     catch {
@@ -513,7 +593,7 @@ async function enablePageEvents(sessionId) {
     // the Network domain keep working and the waiter times out with its normal
     // error.
     try {
-        await rawCdp("Network.enable", {}, sessionId);
+        await rawCdp("Network.enable", {}, sessionId, timeoutMs);
         state.networkDomainEnabled = true;
     }
     catch {
@@ -633,7 +713,7 @@ async function defaultSend(req) {
     if (!req || typeof req !== "object" || !req.method) {
         throw new Error(`unsupported browser runtime request: ${JSON.stringify(req)}`);
     }
-    const response = await browserCdp(req.method, req.params || {}, req.session_id);
+    const response = await browserCdp(req.method, req.params || {}, req.session_id, req.timeout_ms);
     return { result: response.result || {} };
 }
 const state = {
@@ -652,6 +732,8 @@ const state = {
     defaultTimeout: 10000,
     // Last observed Network domain state on the default session (tracked in cdp()).
     networkDomainEnabled: false,
+    // Last dialog settled in THIS process (reported once via pageInfo()).
+    lastDialog: null,
 };
 async function send$1(req) {
     return state.send(req);
@@ -741,12 +823,17 @@ class TimeoutError extends Error {
  * @param {string} method CDP method name, for example Runtime.evaluate.
  * @param {object} [params] CDP command parameters.
  * @param {string} [sessionId] Optional attached target session id.
+ * @param {number} [timeoutMs] Optional per-command timeout (default 15s).
  * @returns {Promise<object>} CDP result object.
  */
-async function cdp(method, params = {}, sessionId = undefined) {
+async function cdp(method, params = {}, sessionId = undefined, timeoutMs = undefined) {
+    // [local patch, see runtime/PATCHES.md] Issue #28: the optional 4th argument
+    // bounds ONE command instead of the 15s default. The wedged-tab diagnostic
+    // must fail fast and report, not burn the host grace on timeouts it could
+    // never print.
     const result = state.cdpOverride
         ? await state.cdpOverride(method, params, sessionId)
-        : (await send$1({ method, params, session_id: sessionId })).result || {};
+        : (await send$1({ method, params, session_id: sessionId, timeout_ms: timeoutMs })).result || {};
     if (!sessionId &&
         (method === "Network.enable" || method === "Network.disable")) {
         // Mirror the default session's Network domain state so helpers like
@@ -1009,7 +1096,17 @@ async function pageInfo() {
       ph: root?.scrollHeight ?? innerHeight,
     });
   })()`;
-    return JSON.parse(await evaluate(expression));
+    const info = JSON.parse(await evaluate(expression));
+    // [local patch, see runtime/PATCHES.md] Issue #28: report the dialog this
+    // SAME call settled (page.lastDialog). Never cross-call state — every bcdp_*
+    // call is a new process — and absent when no dialog was seen, so an ordinary
+    // click keeps its previous shape.
+    const lastDialog = state.lastDialog;
+    if (lastDialog) {
+        state.lastDialog = null;
+        return { ...info, lastDialog };
+    }
+    return info;
 }
 /**
  * List open page targets known to the browser.
@@ -3029,7 +3126,10 @@ async function click(target, options = {}) {
     catch (error) {
         if (!isInputDispatchTimeout(error))
             throw error;
-        dispatchError = error;
+        // Issue #28: a timeout here is the signature of a dialog that opened mid
+        // dispatch. Settle it, then let the click probe confirm the click landed
+        // on a page whose JS is running again.
+        dispatchError = (await settlePendingDialog()) ? null : error;
     }
     const completed = await finishClickProbe(point, probeId, clickCount);
     if (dispatchError && !completed)
@@ -3062,7 +3162,7 @@ async function hover(target, options = {}) {
     catch (error) {
         if (!isInputDispatchTimeout(error))
             throw error;
-        dispatchError = error;
+        dispatchError = (await settlePendingDialog()) ? null : error;
     }
     const completed = await finishHoverProbe(point, probeId);
     if (dispatchError && !completed)
@@ -3116,7 +3216,7 @@ async function drag(points, options = {}) {
     catch (error) {
         if (!isInputDispatchTimeout(error))
             throw error;
-        dispatchError = error;
+        dispatchError = (await settlePendingDialog()) ? null : error;
     }
     const completed = await finishDragProbe(resolved, probeId, button);
     if (dispatchError && !completed)
@@ -3673,10 +3773,16 @@ async function down(keyCombo) {
     const { key, modifiers } = parseKeyCombo(keyCombo);
     const keyModifierBit = modifierBitForKey(key);
     const eventModifiers = activeModifierBits() | modifiers | keyModifierBit;
-    await dispatchKeyEvent({
-        type: "keyDown",
-        ...keyEventBase(key, eventModifiers),
-    });
+    try {
+        await dispatchKeyEvent({
+            type: "keyDown",
+            ...keyEventBase(key, eventModifiers),
+        });
+    }
+    catch (error) {
+        if (!isKeyDispatchTimeout(error) || !(await settlePendingDialog()))
+            throw error;
+    }
     const name = modifierName(key);
     if (name) {
         pressedModifiers.add(name);
@@ -3691,10 +3797,16 @@ async function up(keyCombo) {
     const { key, modifiers } = parseKeyCombo(keyCombo);
     const keyModifierBit = modifierBitForKey(key);
     const eventModifiers = activeModifierBits() | modifiers | keyModifierBit;
-    await dispatchKeyEvent({
-        type: "keyUp",
-        ...keyEventBase(key, eventModifiers),
-    });
+    try {
+        await dispatchKeyEvent({
+            type: "keyUp",
+            ...keyEventBase(key, eventModifiers),
+        });
+    }
+    catch (error) {
+        if (!isKeyDispatchTimeout(error) || !(await settlePendingDialog()))
+            throw error;
+    }
     const name = modifierName(key);
     if (name) {
         pressedModifiers.delete(name);
@@ -3738,7 +3850,9 @@ async function press(keyCombo) {
     catch (error) {
         if (!isKeyDispatchTimeout(error))
             throw error;
-        dispatchError = error;
+        // Issue #28: Enter on a <form> that calls confirm() is the classic
+        // case — settle the dialog, then probe the key delivery.
+        dispatchError = (await settlePendingDialog()) ? null : error;
     }
     const completed = await finishKeyProbe(probeId, {
         key,
