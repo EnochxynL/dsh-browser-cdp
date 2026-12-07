@@ -122,7 +122,7 @@ export const FAILURE_HINTS: Record<FailureCode, string> = {
   TIMEOUT: '先 bcdp_snapshot 看当前状态，再决定是否重试。',
   LOCATOR_NOT_FOUND: '重新 bcdp_snapshot 取新的 loc=，不要复用旧 ref。',
   NAVIGATION_FAILED: '核对 URL 与网络；不要连续重试同一地址。',
-  DIALOG_BLOCKING: '先 bcdp_dialog 处理对话框，再重跑本动作。',
+  DIALOG_BLOCKING: '对话框仅由触发调用处置（dialog 参数）；卡死用 bcdp_tab op=close 重建。',
   CAPTCHA: '交给人：bcdp_captcha 或 bcdp_wait_for_human。',
   USER_CONTROLLING: '停下等用户交还控制权（bcdp_space op=takeover）。',
   SPACE_STALE: '用 bcdp_space op=open 重建空间后重试一次。',

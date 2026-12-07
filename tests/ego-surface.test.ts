@@ -61,7 +61,13 @@ describe("schema budget (the ≤+15% gate from the plan)", () => {
   // 24,094 = 34 工具 × 1.15 的旧屋顶；bcdp_vault 实测 +2,673 字符（描述 + 6 个参数
   // + 输出契约），所以这里按「实测 + 约 2% 余量」显式抬到 25,500 —— 抬高的差额
   // 有账可查，以后谁再「顺手加一句描述」仍然会撞天花板。
-  const CEILING = 25_500;
+  // issue #28（对话框由触发调用处置）**故意**再上调一次，差额同样有账：
+  // 27,147 ≠ 旧屋顶 —— 实测 26,147，旧屋顶 25,500，差额 = 新增 4 个参数
+  // （bcdp_click / bcdp_key 各加 dialog + dialogText，≈ +0.5k）+ 三处描述改写
+  // （≈ +0.15k）。这不是「顺手加一句」：默认策略 dismiss 与新参数必须让模型看得
+  // 见，否则它会一直在「点了没反应」和「bcdp_dialog 说没有弹窗」之间打转。
+  // 抬到「实测 + 约 0.6% 余量」，后续再加描述仍然会撞天花板。
+  const CEILING = 26_300;
   const schemaChars = (t: any) =>
     String(t?.description ?? "").length + JSON.stringify(t?.parameters ?? {}).length;
 
