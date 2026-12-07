@@ -74,8 +74,9 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.client.json",
     "test": "vitest run",
     "build": "tsdown -c tsdown.config.ts",
-    "check:version": "node scripts/check-version.mjs",
-    "prepack": "npm run check:version && npm run build"
+    "check:version": "node scripts/star-version.mjs --check",
+    "prepack": "npm run check:version && npm run build",
+    "prebuild": "node scripts/star-version.mjs"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.4"
