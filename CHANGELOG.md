@@ -1,6 +1,6 @@
-## 1.27.5 (2026-12-07)
+## 1.27.6 (2026-12-07)
 
-**版本字面量门禁落地 —— `src/client/build.ts` 的 `CLIENT_BUILD` 与 `dsh-plugin.json` 版本此前不随发布同步；现在 `prepack` 会先跑 `npm run check:version`，漂移即失败，并由 `tests/version-literals.test.ts` 断言三处字面量一致。**
+**版本字面量门禁落地（1.27.5 因产物一致性闸未过作废，同内容改号重发） —— `src/client/build.ts` 的 `CLIENT_BUILD` 与 `dsh-plugin.json` 版本此前不随发布同步；现在 `prepack` 会先跑 `npm run check:version`，漂移即失败，并由 `tests/version-literals.test.ts` 断言三处字面量一致。**
 
 ## 1.27.4 (2026-12-06)
 
