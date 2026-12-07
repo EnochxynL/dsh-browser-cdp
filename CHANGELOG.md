@@ -21,6 +21,8 @@
 - 限制：`bcdp_js` / `bcdp_navigate` 触发的弹窗**未覆盖**（同一次调用内 evaluate/goto 会直接挂住，需要另一套 race 设计）；tabbit / lightpanda / 远端 Chrome 通道的弹窗契约未变（`ignore` 策略下不注入 env）。
 - 恢复：已楔死的标签页用 `bcdp_tab op=close target=<targetId>` 关掉后重新导航；`bcdp_dialog` 的返回体里已经给出 `targetId` 与 `wedged`。
 - 验证：`npm run typecheck` 两半 exit 0；`vitest` 全绿（新增 `tests/dialog-policy.test.ts` / `tests/dialog-settle.test.ts` / `tests/dialog-contract.test.ts`）；伪 CDP 用例断言「有弹窗则本次调用不抛且默认 accept:false」「无弹窗则照抛 dispatch 超时」。
+- 版本一致性三处改由 `scripts/star-version.mjs` 派生（`prebuild`）并断言（`prepack` 的 `check:version`）：除 `STAR_VERSION` 外现在也覆盖 `src/client/build.ts` 的 `CLIENT_BUILD` 与 `dsh-plugin.json` 的 `version`，任一与 `package.json` 不一致即 `npm pack` 失败（issue #26 建议 1）。
+
 ## 1.27.6 (2026-12-07)
 
 **版本字面量门禁落地（1.27.5 因产物一致性闸未过作废，同内容改号重发） —— `src/client/build.ts` 的 `CLIENT_BUILD` 与 `dsh-plugin.json` 版本此前不随发布同步；现在 `prepack` 会先跑 `npm run check:version`，漂移即失败，并由 `tests/version-literals.test.ts` 断言三处字面量一致。**
@@ -43,6 +45,18 @@
 - 词条：`tabDesc` 落 `src/client/locales.ts`（字典文件）而非 `index.ts` 的 `watchZh`——本仓 locale 守卫对 `index.ts` 做 C-ui 硬编码棘轮，新中文写在那里会抬高基线；经 `Object.assign` 并入后 `wt()` 取词路径不变。
 - 验证：`npm run typecheck` exit 0；`npm test` 全绿（新增 `tests/sidebar-tab-descriptor.test.ts` 三条契约断言）；`npm run build` 成功。
 - rc 阶梯说明：rc.0/rc.1 的 tag 驱动 CI 在「产物一致性」闸报红——本仓 `node_modules` 的 undici 与 `package-lock.json` 钉的 8.13.1 不同源，本地重建出的 `lib/undici-*.js` chunk 名与 CI 不一致（宿主半 `lib/index.js` 里烘焙的 `CLIENT_BUILD` 也必须跟着版本走）。rc.2 的产物改由 `npm ci --legacy-peer-deps` 的 CI 同源安装构建，与闸门一致。
+
+## 1.27.3 (2026-12-05)
+
+- 新手引导：免 Key 搜索（`dsh-union-search`）的安装步骤移至引导首位，"装完即可搜"先于其它配置项出现。
+- 修正免 Key 搜索的安装命令文案。
+- 补齐全部 10 种语言的引导翻译。
+
+## 1.27.2 (2026-12-05)
+
+- 新手引导（zh/en 第 4 步）新增 `dsh-union-search` 免 Key 搜索提醒。
+- 常驻入口文案 `bcdp_status` → `bcdp_help`（引导 / 设置面 / 清单 / 描述，全语言）。
+- 以 Linux 重建 `lib/` 宿主产物，消除 CI 跨平台产物一致性漂移。
 
 ## 1.27.1 (2026-12-04)
 
