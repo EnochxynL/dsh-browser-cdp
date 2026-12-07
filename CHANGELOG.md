@@ -1,3 +1,7 @@
+## 1.27.5 (2026-12-07)
+
+**版本字面量门禁落地 —— `src/client/build.ts` 的 `CLIENT_BUILD` 与 `dsh-plugin.json` 版本此前不随发布同步；现在 `prepack` 会先跑 `npm run check:version`，漂移即失败，并由 `tests/version-literals.test.ts` 断言三处字面量一致。**
+
 ## 1.27.4 (2026-12-06)
 
 > 预发布 `1.27.4-rc.2` 同内容转正式（0.2.2-rc.5 农场格无头实机断言通过），此为其正式版。修复正文与 rc 阶梯说明见下方 rc.2 节。
