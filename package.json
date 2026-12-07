@@ -74,7 +74,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.client.json",
     "test": "vitest run",
     "build": "tsdown -c tsdown.config.ts",
-    "check:version": "node ../_tools/star-row/version-guard.mjs --check --only dsh-browser-cdp",
+    "check:version": "node scripts/check-version.mjs",
     "prepack": "npm run check:version && npm run build"
   },
   "dependencies": {
