@@ -1,3 +1,26 @@
+## [Unreleased]
+
+**修复 issue #28：点击 / 按键触发的原生弹窗（alert/confirm/prompt）会把调用打崩，并把该标签页永久楔死。**
+
+- 现象：`bcdp_click` 点一个 `onclick="confirm(...)"` 的按钮 → 工具报 `ego-browser exited with code 1`（内部是 `CDP request timed out: Input.dispatchMouseEvent`）；此后同一标签页的任何调用都失败（`Page.enable` 超时），而 `bcdp_dialog` 只会回 `No dialog is showing`。
+- 根因三条：
+  1. 每次 `bcdp_*` 调用都是一个**独立进程 + 独立 CDP session**，而 `Page.javascriptDialogOpening` 只投给「弹窗打开前就 enable 过 Page 域」的那条 session —— 触发弹窗的 session 若不是先 enable 的那个，就永远收不到事件。
+  2. `click()` 对 `Input.dispatchMouseEvent` 的 1s 超时本来可以容忍（兜底探针还能跑），但弹窗打开时页面 JS 是暂停的，兜底探针 `Runtime.evaluate` 也挂住 → 超时被抛出 → 进程被 grace 杀掉。
+  3. 未处置就断连后，渲染进程一直停在「等弹窗答复」上：新 session 连 `Page.enable` 都超时，标签页只能关掉重建。
+- 修法四条：
+  1. 新增纯决策模块 `runtime/ego-browser/dialog-policy.mjs`（策略归一 / 决策 / 结果整形，无副作用，可单测）。
+  2. harness 内部（`runtime/ego-browser/dist/out/index.js`）在 input dispatch 超时后先 `await settlePendingDialog()`：轮询 `pendingDialog()`（上限 400ms）→ `Page.handleJavaScriptDialog` → 记 `state.lastDialog`；处置成功后清 `pressedModifiers`，再跑原有的点击/按键探针。**没拿到弹窗则维持今日行为**（照抛 dispatch 超时）。
+  3. 策略经**环境变量**进入 harness（`BCDP_DIALOG_POLICY` / `BCDP_DIALOG_TEXT`），由 `resolveEgoEnv` 注入 —— 三条 spawn 通道（ego / ego-linux / ego-cli）一次覆盖，脚本面与构建期文档注入零改动。
+  4. `bcdp_dialog` 的失败路径改成结构化诊断：先取当前 active tab 作 `target`，仅在错误是超时的时候补探 `Page.enable` / `Runtime.evaluate`（各 2s，双超时判 `wedged:true`），回 `hint` 说明「只有触发它的那次调用能处置」以及「已楔死就用 `bcdp_tab op=close` 关掉重建」。
+- 行为变更（默认策略 = `dismiss`）：
+  - `bcdp_click` / `bcdp_key` 各新增 `dialog: 'dismiss' | 'accept'`（默认 `dismiss`）与 `dialogText`（prompt 用）。以前**必然失败**的调用现在会成功。
+  - 处置结果出现在同一次调用的返回体 `page.lastDialog`（`{ type, message, accept, handled, promptText? }`）；`page.dialog` 语义收紧为「此刻仍挂着的弹窗」，`bcdp_page_info` 不再承诺跨调用可见。
+  - `FAILURE_HINTS.DIALOG_BLOCKING` 不再把模型指回 `bcdp_dialog`。
+  - `TAB_STUCK_RE` 增加「弹窗楔死」签名（`No dialog is showing` + `CDP request timed out: Page.enable` 同现），既有的 `runWithTabRevive` 因此能自愈该 tab —— 代价与既有的渲染器楔死自愈相同（开新 blank tab、关掉旧 tab，页面状态丢弃）。
+  - `tests/ego-surface.test.ts` 的工具 schema 天花板 25,500 → 26,300（差额记账写在测试注释里：4 个新参数 + 三处描述改写）。
+- 限制：`bcdp_js` / `bcdp_navigate` 触发的弹窗**未覆盖**（同一次调用内 evaluate/goto 会直接挂住，需要另一套 race 设计）；tabbit / lightpanda / 远端 Chrome 通道的弹窗契约未变（`ignore` 策略下不注入 env）。
+- 恢复：已楔死的标签页用 `bcdp_tab op=close target=<targetId>` 关掉后重新导航；`bcdp_dialog` 的返回体里已经给出 `targetId` 与 `wedged`。
+- 验证：`npm run typecheck` 两半 exit 0；`vitest` 全绿（新增 `tests/dialog-policy.test.ts` / `tests/dialog-settle.test.ts` / `tests/dialog-contract.test.ts`）；伪 CDP 用例断言「有弹窗则本次调用不抛且默认 accept:false」「无弹窗则照抛 dispatch 超时」。
 ## 1.27.6 (2026-12-07)
 
 **版本字面量门禁落地（1.27.5 因产物一致性闸未过作废，同内容改号重发） —— `src/client/build.ts` 的 `CLIENT_BUILD` 与 `dsh-plugin.json` 版本此前不随发布同步；现在 `prepack` 会先跑 `npm run check:version`，漂移即失败，并由 `tests/version-literals.test.ts` 断言三处字面量一致。**
