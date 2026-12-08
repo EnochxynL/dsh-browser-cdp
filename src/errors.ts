@@ -16,11 +16,14 @@
  * `src/index.ts` wraps every tool's `execute` with `normalizeFailure`. Do not
  * hand-roll these fields at individual failure sites.
  *
- * Order matters when wiring: register `FAILURE_PROPS` into every strict
- * `output.schema` BEFORE the wrapper goes live. A schema with
- * `additionalProperties: false` silently drops unregistered fields, which is
- * how `bcdp_status`/`bcdp_script` once shipped "the tool runs but its output is
- * judged unusable".
+ * Order matters when wiring: the wrapper adds all four fields to EVERY failure,
+ * so a strict (`additionalProperties: false`) `output.schema` has to declare
+ * them or the host rejects the very failure it is meant to explain. That is not
+ * left to each definition site — `withFailureProps` applies it at the single
+ * registration point in `src/index.ts`. One schema (bcdp_script) used to declare
+ * only `hint`, so every script failure surfaced as
+ * `"value.code" is not a declared property` with the real error swallowed
+ * (issue #30).
  */
 
 export const FAILURE_CODES = [
@@ -48,6 +51,38 @@ export const FAILURE_PROPS = {
   actionSent: { type: 'boolean' },
   hint: { type: 'string' },
 } as const
+
+/** The shape of the host's JSON-schema objects this module touches (subset). */
+interface OutputSchemaShape {
+  type?: unknown
+  additionalProperties?: unknown
+  properties?: Record<string, unknown>
+}
+
+/**
+ * Declare the four failure fields on a strict object schema.
+ *
+ * A schema with `additionalProperties: false` that does not declare
+ * `FAILURE_PROPS` rejects the failure `normalizeFailure` just built: the host
+ * answers `"value.code" is not a declared property` and the real `error` /
+ * `stderr` never reaches the caller (issue #30 — bcdp_script declared `hint`
+ * but not `code` / `retry` / `actionSent`).
+ *
+ * Applied once in `registerTool` rather than at every definition site, so a new
+ * tool cannot reintroduce the gap. Non-strict and non-object schemas already
+ * accept unknown keys and are returned untouched (identity, so callers can
+ * detect "nothing to do"). Adding a key only widens what the tool may return;
+ * `required` and `additionalProperties: false` are preserved.
+ */
+export function withFailureProps<T>(schema: T): T {
+  if (schema === null || typeof schema !== 'object') return schema
+  const shape = schema as OutputSchemaShape
+  if (shape.type !== 'object' || shape.additionalProperties !== false) return schema
+  const properties = shape.properties ?? {}
+  const missing = Object.entries(FAILURE_PROPS).filter(([key]) => !(key in properties))
+  if (missing.length === 0) return schema
+  return { ...shape, properties: { ...properties, ...Object.fromEntries(missing) } } as T
+}
 
 /**
  * Tools whose failure MAY have already changed the page.

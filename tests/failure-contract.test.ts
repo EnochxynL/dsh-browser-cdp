@@ -10,6 +10,7 @@ import {
   classifyFailure,
   normalizeFailure,
   retryAdvice,
+  withFailureProps,
 } from '../src/errors.ts'
 
 describe('classifyFailure', () => {
@@ -129,5 +130,75 @@ describe('output schema wiring', () => {
     for (const fragment of Object.values(FAILURE_PROPS)) {
       expect(fragment).not.toHaveProperty('required')
     }
+  })
+
+  it('routes every registered tool through the schema declaration helper', () => {
+    // The fix for #30 is not per-schema: registerTool() must declare the props on
+    // the handle it actually registers, so a tool defined without them (and every
+    // legacy ego_* alias) cannot ship a schema that rejects its own failure.
+    expect(source).toContain('const declared = declareFailureProps(tool)')
+    expect(source).toContain('...declared,')
+  })
+})
+
+describe('withFailureProps (issue #30)', () => {
+  // bcdp_script's schema as it shipped in 1.27.6: strict, declared `hint` but not
+  // code / retry / actionSent — so every script failure came back as
+  // `"value.code" is not a declared property` with the real error swallowed.
+  const bcdpScriptBefore: { type: string; additionalProperties: boolean; properties: Record<string, unknown> } = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      ok: { type: 'boolean', required: true },
+      stdout: { type: 'string', required: true },
+      error: { type: 'string' },
+      hint: { type: 'string' },
+    },
+  }
+
+  /** The host's `additionalProperties: false` complaint, reduced to its rule. */
+  const undeclaredKeys = (schema: typeof bcdpScriptBefore, value: Record<string, unknown>): string[] => {
+    if (schema.additionalProperties !== false) return []
+    return Object.keys(value).filter((key) => !(key in schema.properties))
+  }
+
+  it('rejects a normalized failure before the fix and accepts it after', () => {
+    const failure = normalizeFailure('bcdp_script', { ok: false, error: 'boom' }) as Record<string, unknown>
+    expect(undeclaredKeys(bcdpScriptBefore, failure).sort()).toEqual(['actionSent', 'code', 'retry'])
+    expect(undeclaredKeys(withFailureProps(bcdpScriptBefore), failure)).toEqual([])
+  })
+
+  it('accepts the failure shape of every declared code', () => {
+    const patched = withFailureProps(bcdpScriptBefore)
+    for (const code of FAILURE_CODES) {
+      const failure = {
+        ok: false,
+        stdout: '',
+        error: 'x',
+        ...(normalizeFailure('bcdp_script', { ok: false, error: 'x', code }) as Record<string, unknown>),
+      } as Record<string, unknown>
+      expect(undeclaredKeys(patched, failure)).toEqual([])
+    }
+  })
+
+  it('keeps the schema strict and its required markers intact', () => {
+    const patched = withFailureProps(bcdpScriptBefore)
+    expect(patched.additionalProperties).toBe(false)
+    expect(patched.properties.ok).toEqual({ type: 'boolean', required: true })
+    expect(Object.keys(patched.properties).sort()).toEqual(['actionSent', 'code', 'error', 'hint', 'ok', 'retry', 'stdout'])
+  })
+
+  it('returns the same schema when there is nothing to declare', () => {
+    const loose = { type: 'object', additionalProperties: true, properties: {} }
+    expect(withFailureProps(loose)).toBe(loose)
+    const json = { type: 'json' }
+    expect(withFailureProps(json)).toBe(json)
+    const already = { type: 'object', additionalProperties: false, properties: { ...FAILURE_PROPS } }
+    expect(withFailureProps(already)).toBe(already)
+  })
+
+  it('is idempotent', () => {
+    const once = withFailureProps(bcdpScriptBefore)
+    expect(withFailureProps(once)).toBe(once)
   })
 })

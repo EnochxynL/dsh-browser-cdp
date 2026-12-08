@@ -1,4 +1,20 @@
-## [Unreleased]
+## 1.27.7 (2026-12-08)
+
+**修复 issue #32：页面自己打开的新标签不出现在 `bcdp_tab`，且约 2 分钟后被当孤儿关掉。**
+
+- 现象：`target=_blank` / `window.open` / OAuth 授权弹窗这类**由页面自建**的 target，`bcdp_tab list` 看不到；约 120s 后一次 reconcile 触发 `selectOrphans()` 把它 `Target.closeTarget` 掉，登录流程断在半路，而浏览器窗口里它明明开着。
+- 根因：默认配置（`EGO_ISOLATE_SPACES` 未开）下 space 不带 `browserContextId`，`listTabs()` 于是走 `scope.targetIds` 白名单；而 `targetIds` 只在 `createTaskSpace` 与本 shim 自己 `createTab` 时写入，页面自开的 target 永远进不去 —— 既列不出，也不被任何 space 认领，于是双重视图各自错位：藏起来却还活着，列出来却被回收。
+- 修法（PR #27，作者 @EnochxynL）：把 CDP 的 `TargetInfo.openerId` 作为第二认领依据。无 `browserContextId` 时，除白名单外，opener 链上溯（上限 8 跳，防环）能到达本 space tracked target 的页面同样归本 space；`selectOrphans()` 复用同一规则跳过它们，两张视图不再打架。无 opener 的标签（人手开着看东西的、崩溃恢复残留）仍按 #67 的规则在宽限期后回收。
+- 测试：新增 `tests/ego-tabs-page-opened.test.ts`（8 例）与 `tests/task-space-orphans.test.ts`（8 例），覆盖多跳 opener、opener 环、指向已死 id 的 opener、context 空间优先；全量 1917 通过。
+- 实机：站点弹 `target=_blank` 后 `bcdp_tab list` 由 1 变 2，130s 后仍在；同一轮里用 `Target.createTarget` 造的无 opener 标签如期被回收。
+
+**修复 issue #30：`bcdp_script` 的失败结果过不了自己的 output schema，脚本真实错误被吞掉。**
+
+- 现象：`bcdp_script` 返回 `ok:false` 时，宿主报 `tool "bcdp_script" returned invalid output: "value.code" is not a declared property` / `"value.retry"` / `"value.actionSent"`，调用方拿不到 `error` / `stderr`，也无从判断脚本是否已产生副作用。
+- 根因：`registerTool` 对**每个**工具无条件做失败归一化（补 `code` / `retry` / `actionSent` / `hint`），而 `bcdp_script` 是本仓 37 个工具、13 份 `additionalProperties: false` 的输出 Schema 里**唯一**没有展开 `...FAILURE_PROPS` 的一个（只声明了 `hint`）。其余宽 Schema 的 `additionalProperties: true` 掩盖了同类问题，所以只有它显形。
+- 修法：新增 `errors.withFailureProps()`，在 `registerTool` 这**一个**注册点、在包装 `execute` 之前补齐声明面——严格 `object` Schema 才补，非严格/非 object Schema 原样返回（身份相等，便于判定「无需改动」）；`required` 与 `additionalProperties: false` 保持不变。不逐点改 37 处定义：新增工具与 `ego_*` 旧别名都走同一处，结构上不可能再漏。
+- 测试：`tests/failure-contract.test.ts` 新增 6 例——按 issue 原 Schema 复现「修复前拒收 / 修复后接受」、覆盖全部 12 个 `FailureCode`、`required` 与严格性保留、无需补时返回同一引用、幂等，外加一条接线断言（把注册点改回 `tool` 即红）。
+- 未覆盖：同 issue 里第二种报错 `value is not lossless JSON`（`result` 带不可序列化值）是另一条失败路径，本次不动，另行跟进。
 
 **修复 issue #28：点击 / 按键触发的原生弹窗（alert/confirm/prompt）会把调用打崩，并把该标签页永久楔死。**
 

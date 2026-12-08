@@ -54,7 +54,7 @@ import { kindSupportsTool } from './toolKinds.ts'
 import { anyUnlocked, createGateState, describeGate, gateAllows, hostSupportsWhen, pruneSessions, pulseSession, type GateAgent, type GatePolicy } from './toolGate.ts'
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN, safeEvalWrap } from './util.ts'
-import { FAILURE_PROPS, normalizeFailure } from './errors.ts'
+import { FAILURE_PROPS, normalizeFailure, withFailureProps } from './errors.ts'
 import {
   EGO_LINUX_CDP_URL,
   decideAttach,
@@ -146,6 +146,27 @@ export const Config = ConfigSchema
  */
 type DefineToolOpts = any
 type ToolHandle = ReturnType<typeof defineTool>
+
+/**
+ * Declare the four failure fields on the tool's own output schema.
+ *
+ * The failure wrapper in `registerTool` adds `code` / `retry` / `actionSent` /
+ * `hint` to every `ok:false` result, so a strict (`additionalProperties: false`)
+ * schema that does not declare them makes the host reject the failure itself —
+ * the caller then sees `"value.code" is not a declared property` instead of the
+ * error (issue #30: `bcdp_script`). Done here, at the one place every tool and
+ * legacy alias passes through, instead of at 37 definition sites.
+ *
+ * Returns the same handle when there is nothing to declare (non-strict schema,
+ * non-object schema, or already declared), so the common path allocates nothing.
+ */
+function declareFailureProps(tool: ToolHandle): ToolHandle {
+  const output = (tool as { output?: { schema?: unknown } }).output
+  if (output === undefined || output.schema === undefined) return tool
+  const schema = withFailureProps(output.schema)
+  if (schema === output.schema) return tool
+  return { ...tool, output: { ...output, schema } } as ToolHandle
+}
 
 // ── constants ───────────────────────────────────────────────────────────────
 /** Vendored ego-linux CLI shipped inside this plugin (runtime/ego-linux/bin/). */
@@ -3604,7 +3625,10 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
    */
   const registerTool = (tool: ToolHandle): void => {
     const name = String((tool as { name?: unknown }).name ?? '')
-    const original = (tool as { execute?: unknown }).execute
+    // Declared surface first: the schema must accept what the failure wrapper
+    // adds below, or the host rejects the failure instead of returning it.
+    const declared = declareFailureProps(tool)
+    const original = (declared as { execute?: unknown }).execute
     // Failure contract (src/errors.ts): every failed result leaves this wrapper
     // with code / retry / actionSent / hint. One place covers all tools (and the
     // legacy ego_* aliases, which reuse this execute). Success values and
@@ -3612,7 +3636,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     const registered =
       typeof original === 'function'
         ? {
-            ...tool,
+            ...declared,
             execute: async (a: unknown, e: unknown) =>
               normalizeFailure(name, await (original as (a: unknown, e: unknown) => Promise<unknown>)(a, e)),
           }
