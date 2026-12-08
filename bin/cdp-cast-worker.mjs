@@ -5421,6 +5421,15 @@ async function enableDomains(call, sessionId, domains, affinity, targetId, conne
 //#endregion
 //#region src/cdp/page.ts
 /**
+* A capture that never answers must not become a stuck task.
+*
+* Measured on both runtimes: the same tab answers in ~130 ms or never at all,
+* so this is a stuck-capture valve, not a performance budget — it must never
+* be read as "screenshots are slow". tabbit reads the same number for its
+* in-snippet `Promise.race`, so the two mechanisms cannot drift apart.
+*/
+const CAPTURE_DEADLINE_MS = 3500;
+/**
 * Translate an option set into the exact wire parameters, or explain why it
 * cannot be done. Exported because the decision — not the image — is what the
 * callers and the fixtures need to reason about.
@@ -5487,6 +5496,7 @@ function resolveClip(options) {
 async function captureScreenshot(call, sessionId, options = {}) {
 	const resolved = resolveClip(options);
 	if (!resolved.ok) return resolved;
+	const deadlineMs = options.timeoutMs ?? CAPTURE_DEADLINE_MS;
 	const params = {
 		format: options.format ?? "png",
 		captureBeyondViewport: resolved.captureBeyondViewport
@@ -5496,7 +5506,7 @@ async function captureScreenshot(call, sessionId, options = {}) {
 	try {
 		const result = await call("Page.captureScreenshot", params, {
 			...sessionId === void 0 ? {} : { sessionId },
-			...options.timeoutMs === void 0 ? {} : { timeoutMs: options.timeoutMs }
+			timeoutMs: deadlineMs
 		});
 		const data = typeof result?.data === "string" ? result.data : "";
 		if (data === "") return {
@@ -5512,10 +5522,16 @@ async function captureScreenshot(call, sessionId, options = {}) {
 			captureBeyondViewport: resolved.captureBeyondViewport
 		};
 	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (error?.code === "command-timeout" || /timed out after \d+ms/.test(message)) return {
+			ok: false,
+			code: "capture-timeout",
+			message: `Page.captureScreenshot did not answer within ${deadlineMs}ms. The tab is still alive — retry the call, or use bcdp_script to check whether the page is responsive.`
+		};
 		return {
 			ok: false,
 			code: "screenshot-failed",
-			message: error instanceof Error ? error.message : String(error)
+			message
 		};
 	}
 }

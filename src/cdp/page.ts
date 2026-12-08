@@ -34,6 +34,16 @@ export interface LayerFailure {
 
 // ── screenshot ──────────────────────────────────────────────────────────────
 
+/**
+ * A capture that never answers must not become a stuck task.
+ *
+ * Measured on both runtimes: the same tab answers in ~130 ms or never at all,
+ * so this is a stuck-capture valve, not a performance budget — it must never
+ * be read as "screenshots are slow". tabbit reads the same number for its
+ * in-snippet `Promise.race`, so the two mechanisms cannot drift apart.
+ */
+export const CAPTURE_DEADLINE_MS = 3500
+
 export interface ClipRect {
   x: number
   y: number
@@ -61,6 +71,11 @@ export interface ScreenshotOptions {
    * `false` otherwise. Always passed explicitly, so the wire is unambiguous.
    */
   captureBeyondViewport?: boolean
+  /**
+   * Wire deadline for the capture. Omit it and the layer uses
+   * `CAPTURE_DEADLINE_MS` (see above): a caller that forgets must still get the
+   * protection, because the forgetting is precisely how #31 happened.
+   */
   timeoutMs?: number
 }
 
@@ -128,6 +143,7 @@ export async function captureScreenshot(
 ): Promise<ScreenshotResult> {
   const resolved = resolveClip(options)
   if (!resolved.ok) return resolved
+  const deadlineMs = options.timeoutMs ?? CAPTURE_DEADLINE_MS
 
   const params: Record<string, unknown> = {
     format: options.format ?? 'png',
@@ -139,7 +155,7 @@ export async function captureScreenshot(
   try {
     const result = (await call('Page.captureScreenshot', params, {
       ...(sessionId === undefined ? {} : { sessionId }),
-      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      timeoutMs: deadlineMs,
     })) as { data?: unknown }
     const data = typeof result?.data === 'string' ? result.data : ''
     if (data === '') {
@@ -153,7 +169,21 @@ export async function captureScreenshot(
       captureBeyondViewport: resolved.captureBeyondViewport,
     }
   } catch (error) {
-    return { ok: false, code: 'screenshot-failed', message: error instanceof Error ? error.message : String(error) }
+    const message = error instanceof Error ? error.message : String(error)
+    // Two runtimes, two shapes: the CDP session layer throws a CdpSessionError
+    // carrying code 'command-timeout', while obscura's worker client throws a
+    // plain Error whose only signal is the message. Match both, otherwise a
+    // deadline on one backend is disguised as a capture failure.
+    if ((error as { code?: string } | null)?.code === 'command-timeout' || /timed out after \d+ms/.test(message)) {
+      return {
+        ok: false,
+        code: 'capture-timeout',
+        message:
+          `Page.captureScreenshot did not answer within ${deadlineMs}ms. The tab is still alive — ` +
+          'retry the call, or use bcdp_script to check whether the page is responsive.',
+      }
+    }
+    return { ok: false, code: 'screenshot-failed', message }
   }
 }
 

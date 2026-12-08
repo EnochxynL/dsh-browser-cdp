@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { OBSCURA_SUPPORTED as KIND_SUPPORTED } from '../src/toolKinds.ts'
 import { OBSCURA_SUPPORTED, OBSCURA_UNSUPPORTED_REASONS, executeObscuraTool, parseKeyCombo } from '../src/obscura/tools.ts'
+import { CAPTURE_DEADLINE_MS } from '../src/cdp/page.ts'
 import type { ObscuraSession } from '../src/obscura/session.ts'
 
 /**
@@ -58,6 +59,54 @@ describe('obscura refusals', () => {
     const out = await executeObscuraTool(deadSession, 'bcdp_unheard_of', {})
     expect(out.ok).toBe(false)
     expect(String(out.text)).toContain('not available on the obscura backend')
+  })
+})
+
+/**
+ * #31: a capture that never answers must come back as a bounded, retryable
+ * failure — not as a 15 s hang. These fixtures never open a socket: the session
+ * stub records the deadline the page layer actually sent.
+ */
+describe('obscura screenshot deadline', () => {
+  interface Recorded {
+    method: string
+    timeoutMs?: number
+  }
+
+  function stuckOnCapture(captures: Recorded[]): ObscuraSession {
+    return {
+      endpoint: 'http://127.0.0.1:1',
+      ensureTarget: async () => ({ targetId: 'T-1', sessionId: 'S-1' }),
+      call: async (method: string, _params?: unknown, _sessionId?: string, timeoutMs?: number) => {
+        if (method === 'Page.captureScreenshot') {
+          captures.push({ method, ...(timeoutMs === undefined ? {} : { timeoutMs }) })
+          throw new Error(`CDP ${method} timed out after ${timeoutMs}ms`)
+        }
+        return {}
+      },
+    } as unknown as ObscuraSession
+  }
+
+  it('sends the shared deadline for bcdp_screenshot and answers a retryable failure', async () => {
+    const captures: Recorded[] = []
+    const out = await executeObscuraTool(stuckOnCapture(captures), 'bcdp_screenshot', {})
+    expect(out.ok).toBe(false)
+    expect(captures).toHaveLength(1)
+    expect(captures[0]!.timeoutMs).toBe(CAPTURE_DEADLINE_MS)
+    expect(CAPTURE_DEADLINE_MS).toBe(3500)
+    expect(String(out.text)).toContain('retry')
+    // The refusal vocabulary contract: never send the model hunting for another channel.
+    expect(String(out.text)).not.toMatch(/falling back|fallback to/i)
+  })
+
+  it('sends the same deadline through the bcdp_script page.screenshot shim', async () => {
+    const captures: Recorded[] = []
+    const out = await executeObscuraTool(stuckOnCapture(captures), 'bcdp_script', {
+      script: 'await page.screenshot()',
+    })
+    expect(out.ok).toBe(false)
+    expect(captures).toHaveLength(1)
+    expect(captures[0]!.timeoutMs).toBe(CAPTURE_DEADLINE_MS)
   })
 })
 

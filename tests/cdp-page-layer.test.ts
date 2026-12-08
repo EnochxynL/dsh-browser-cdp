@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CAPTURE_DEADLINE_MS,
   DISABLED_HIGHLIGHT_CONFIG,
   NEUTRAL_HIGHLIGHT_CONFIG,
   addBinding,
@@ -14,6 +15,7 @@ import {
 import { accessibilityTree, boxModel, describeNode, flattenAxTree, nodeAtPoint } from '../src/cdp/dom.ts'
 import { clickAt, dispatchMouse, fillText, insertText, mouseParams } from '../src/cdp/input.ts'
 import { EventDispatcher } from '../src/cdp/events.ts'
+import { CdpSessionError } from '../src/cdp/session.ts'
 
 /**
  * M0.5 / M0.6 / M0.7 acceptance. Every CDP call goes through a scripted fake,
@@ -120,6 +122,9 @@ describe('M0.7 captureScreenshot', () => {
         clip: { x: 11, y: 22, width: 3, height: 4 },
       },
       sessionId: 'S-1',
+      // The deadline is part of the wire contract now: a capture can never
+      // inherit the session's 15 s default (#31).
+      timeoutMs: CAPTURE_DEADLINE_MS,
     })
     expect(result).toMatchObject({ ok: true, bytes: 10, captureBeyondViewport: true })
   })
@@ -153,6 +158,51 @@ describe('M0.7 captureScreenshot', () => {
     const fake = scripted({
       'Page.captureScreenshot': () => {
         throw new Error('capture beyond viewport is disabled')
+      },
+    })
+    expect(await captureScreenshot(fake.call, undefined, {})).toMatchObject({ ok: false, code: 'screenshot-failed' })
+  })
+
+  it('bounds the capture with a default deadline instead of the session default', async () => {
+    const fake = scripted({ 'Page.captureScreenshot': () => ({ data: pngBase64 }) })
+    await captureScreenshot(fake.call, undefined, {})
+    expect(fake.last()!.timeoutMs).toBe(CAPTURE_DEADLINE_MS)
+    expect(CAPTURE_DEADLINE_MS).toBe(3500)
+  })
+
+  it('lets an explicit deadline win over the default', async () => {
+    const fake = scripted({ 'Page.captureScreenshot': () => ({ data: pngBase64 }) })
+    await captureScreenshot(fake.call, undefined, { timeoutMs: 20 })
+    expect(fake.last()!.timeoutMs).toBe(20)
+  })
+
+  it('maps an unanswered capture to capture-timeout, not to a capture failure', async () => {
+    // obscura's worker client: a bare Error, no code field.
+    const fake = scripted({
+      'Page.captureScreenshot': () => {
+        throw new Error(`CDP Page.captureScreenshot timed out after ${CAPTURE_DEADLINE_MS}ms`)
+      },
+    })
+    const result = await captureScreenshot(fake.call, undefined, {})
+    expect(result).toMatchObject({ ok: false, code: 'capture-timeout' })
+    expect(result.ok ? '' : result.message).toContain('still alive')
+    expect(result.ok ? '' : result.message).toContain('retry')
+  })
+
+  it('maps the session layer command-timeout code the same way', async () => {
+    // ego/tabbit path: CdpSessionError carries the code, the message need not.
+    const fake = scripted({
+      'Page.captureScreenshot': () => {
+        throw new CdpSessionError('command-timeout', 'no answer')
+      },
+    })
+    expect(await captureScreenshot(fake.call, undefined, {})).toMatchObject({ ok: false, code: 'capture-timeout' })
+  })
+
+  it('does not disguise an ordinary CDP error that merely mentions a timeout as a deadline', async () => {
+    const fake = scripted({
+      'Page.captureScreenshot': () => {
+        throw new Error('screenshot timed out waiting for a frame')
       },
     })
     expect(await captureScreenshot(fake.call, undefined, {})).toMatchObject({ ok: false, code: 'screenshot-failed' })

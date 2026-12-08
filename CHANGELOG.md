@@ -1,3 +1,13 @@
+## 1.27.8 (2026-12-08)
+
+**修复 issue #31：obscura 的 `bcdp_screenshot` 没有短截止，`Page.captureScreenshot` 偶发不返回时要硬等 15s。**
+
+- 现象：obscura 后端上一个偶发但可复现的场景——同一标签页同一时刻，截图要么约 130ms 返回，要么永不返回。不返回时调用方要硬等 15s 才收到一个含糊的失败，期间任务被卡住；tabbit 后端早就有 3.5s 的页面内 `Promise.race` 兜底，两条通道因此表现不一致。
+- 根因：短截止的缺失不在 page 层，而在会话默认值。`src/obscura/tools.ts:108` 的 `pageCall()` 把 `options?.timeoutMs` 原样转发，调用点不传时 `src/obscura/session.ts:151-154` 退回到构造默认值 `15000`（`src/obscura/session.ts:76`）。`captureScreenshot` 于是把「没传」当成「用 15s」——而实测 3.5s 未答复即可判定卡死。
+- 修法三处：① 新增共享常量 `CAPTURE_DEADLINE_MS = 3500`（`src/cdp/page.ts`），tabbit 的 `TABBIT_CAPTURE_DEADLINE_MS` 改为引用它，两套机制（页面内 race 与本进程截止）不再可能各写一个数字而漂移；② `captureScreenshot` 自带默认截止（`options.timeoutMs ?? CAPTURE_DEADLINE_MS`）并无条件写进调用 options，3 个调用点——`bcdp_screenshot`、`bcdp_script` 的 `page.screenshot` shim、高亮截图——不传即受益，未来的第 4 个调用点也不会漏；③ 超时映射成独立失败码 `capture-timeout`（文案写明「标签页仍存活，直接重试，或用 `bcdp_script` 确认页面是否响应」），同时认 `CdpSessionError` 的 `code:'command-timeout'` 与 obscura worker client 的裸 `Error` 文案两种形状，真 CDP 报错仍走 `screenshot-failed`。
+- 边界：一个 PR 只做这一件事——不碰 `normalizeFailure` / 输出 Schema（#30 的面）、不动 `ObscuraSession` 的 15s 其它命令兜底、不给 worker `CdpClient` 的异常加 code（它同时被 cast worker 使用）、不加可配置超时设置项。
+- 测试：新增 7 例并逐条证伪——`tests/cdp-page-layer.test.ts` 5 例（默认截止 3500 / 显式值 20 优先 / 裸 Error 超时 → `capture-timeout` / `command-timeout` code → 同 / 仅提到 timeout 的普通 CDP 错误仍 → `screenshot-failed`），`tests/obscura-tools.test.ts` 2 例（`bcdp_screenshot` 与脚本 shim 两条路径都断言 `timeoutMs === 3500`，且失败文案含 retry、不含换通道诱导词）。revert-check 已执行：把默认截止改回「不传」→ 4 例红；恢复 → 全绿。
+
 ## 1.27.7 (2026-12-08)
 
 **修复 issue #32：页面自己打开的新标签不出现在 `bcdp_tab`，且约 2 分钟后被当孤儿关掉。**

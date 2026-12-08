@@ -1,3 +1,7 @@
+## 1.27.8 (2026-12-08)
+
+Resumo (detalhes em `CHANGELOG.md`): no backend obscura, `bcdp_screenshot` não tinha prazo curto — quando `Page.captureScreenshot` não respondia (medido: a mesma aba responde em ~130 ms ou nunca), o chamador esperava os 15 s padrão da sessão (`src/obscura/session.ts:76`, repassados por `pageCall()` em `src/obscura/tools.ts:108`). Agora um valor compartilhado `CAPTURE_DEADLINE_MS = 3500` (o mesmo que o tabbit usa no seu `Promise.race` dentro do snippet) é aplicado por padrão por `captureScreenshot`, então os três pontos de chamada (ferramenta, shim `page.screenshot`, captura de destaque) herdam sem nomeá-lo. Estourar o prazo não é mais disfarçado de erro de CDP: devolve o código próprio `capture-timeout` e informa que a aba continua viva e que vale repetir a chamada (erros reais de CDP seguem `screenshot-failed`). Issue #31; sete testes novos, revert-check executado.
+
 ## 1.14.0 (2026-11-18)
 
 **Roteamento multi-sessão da janela de observação (#15): dois sessões operando o navegador em paralelo, cada janela de observação mostra a sua própria página.**

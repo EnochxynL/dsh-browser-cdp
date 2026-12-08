@@ -19,6 +19,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SubprocessService, SubprocessHandle, CollectReader } from '../types.ts'
 import { readAll } from '../util.ts'
+import { CAPTURE_DEADLINE_MS } from './page.ts'
 
 // ── CLI path resolution ──────────────────────────────────────────────────────
 
@@ -643,7 +644,7 @@ export function buildScriptSnippet(body: string): string {
  * executor down and kills every other call in that task. A short `Promise.race`
  * inside the snippet keeps a stuck capture from becoming a stuck task.
  */
-export const TABBIT_CAPTURE_DEADLINE_MS = 3500
+export const TABBIT_CAPTURE_DEADLINE_MS = CAPTURE_DEADLINE_MS
 
 /** The race-guarded capture expression shared by both snippet builders. */
 function captureWithDeadline(format: 'png' | 'jpeg', quality: number | undefined, deadlineMs: number): string[] {
